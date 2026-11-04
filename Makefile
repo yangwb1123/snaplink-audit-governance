@@ -1,10 +1,10 @@
 GO ?= go
 CLI ?= python3 cli.py
 
-.PHONY: help check quality ci test race bench vet fmt build consistency-check predeploy proto migrate-pg check-routes check-openapi check-filesize complexity architecture directory-fanout root-files root-business-code make-help coverage lint security-scan web-install web-dev web-test web-build web-check web-stack-up web-stack-down web-auth-e2e e2e-tenant-scope e2e-projector-permanent-dlq e2e-platform-vault-relay demo-up demo-seed demo-prove demo-down service-timing
+.PHONY: help check quality ci test race core-acceptance bench vet fmt build consistency-check predeploy proto migrate-pg check-routes check-openapi check-filesize complexity architecture directory-fanout root-files root-business-code make-help coverage lint security-scan web-install web-dev web-test web-build web-check web-stack-up web-stack-down web-auth-e2e web-evidence-e2e e2e-tenant-scope e2e-projector-permanent-dlq e2e-platform-vault-relay demo-up demo-seed demo-prove demo-down service-timing web-catalog-e2e web-facts-e2e web-scope-e2e
 
 help:
-	@echo "make targets: check quality ci test race bench vet fmt build consistency-check predeploy proto migrate-pg check-routes check-openapi check-filesize complexity architecture directory-fanout root-files root-business-code make-help coverage lint security-scan web-install web-dev web-test web-build web-check web-stack-up web-stack-down web-auth-e2e e2e-tenant-scope e2e-projector-permanent-dlq e2e-platform-vault-relay demo-up demo-seed demo-prove demo-down service-timing"
+	@echo "make targets: check quality ci test race core-acceptance bench vet fmt build consistency-check predeploy proto migrate-pg check-routes check-openapi check-filesize complexity architecture directory-fanout root-files root-business-code make-help coverage lint security-scan web-install web-dev web-test web-build web-check web-stack-up web-stack-down web-auth-e2e web-evidence-e2e e2e-tenant-scope e2e-projector-permanent-dlq e2e-platform-vault-relay demo-up demo-seed demo-prove demo-down service-timing web-catalog-e2e web-facts-e2e web-scope-e2e"
 
 check:
 	$(CLI) check
@@ -20,6 +20,10 @@ test:
 
 race:
 	$(CLI) race
+
+# Finite local HTTP evidence set; not full quality, platform or release approval.
+core-acceptance:
+	$(GO) test -race -count=1 -timeout=10m -v -run '^(TestHTTPCoreAcceptanceAuthorizationAndReceipt|TestHTTPCoreAcceptanceWithdrawalAndSelfAudit|TestHTTPCoreAcceptanceRestoreDecisionOnly|TestHTTPCoreAcceptanceRetentionAndCurrentHold|TestPlatformExplicitSelectionMatrix|TestHTTPGovernanceListsIsolationAndCapabilities|TestHTTPGovernanceStatusPermissionSectionsAndScope|TestHTTPReceiptReadMisboundIdentityFailsClosed|TestHTTPReadEndpointsFailClosedOnAppendFailure|TestHTTPExportHold403BodyLeaksNothingCrossTenant)$$' ./internal/httpapi
 
 bench:
 	$(CLI) bench
@@ -104,6 +108,22 @@ web-stack-down:
 
 web-auth-e2e:
 	bash test/e2e/web-auth.sh
+
+# Explicit opt-in, current production assets and a newly owned local Native API.
+web-evidence-e2e:
+	/usr/bin/python3 -B test/e2e/platform_web_evidence.py
+
+# Separate, fixed two-case controlled catalog workflow; the original eleven stay unchanged.
+web-catalog-e2e:
+	/usr/bin/python3 -B test/e2e/platform_web_evidence.py --profile catalog
+
+# Independent fixed two-case local fact-expectation UI; not a business relay.
+web-facts-e2e:
+	/usr/bin/python3 -B test/e2e/platform_web_fact_evidence.py
+
+# Independent fixed two-case advanced governance-scope UI; controlled writes only.
+web-scope-e2e:
+	/usr/bin/python3 -B test/e2e/platform_web_scope_evidence.py
 
 e2e-tenant-scope:
 	test/e2e/consumer-tenant-scope.sh

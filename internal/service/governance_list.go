@@ -23,22 +23,36 @@ func (s *Service) ListExports(ctx context.Context, tenantID, actor string, query
 	if err != nil {
 		return domain.JobPage[domain.ExportSummary]{}, err
 	}
-	items := []domain.ExportSummary{}
-	err = s.Store.ReadControl(ctx, func(data *store.Snapshot) error {
-		for _, job := range data.Exports {
-			if job.TenantID != tenantID || !jobMatches(query, actor, job.Status, job.RequestedBy, job.Query.OperationID, job.CreatedAt) {
-				continue
+	var result domain.JobPage[domain.ExportSummary]
+	err = s.Store.WithOperation(ctx, func(opCtx context.Context) error {
+		items := []domain.ExportSummary{}
+		if err := s.Store.ReadControl(opCtx, func(data *store.Snapshot) error {
+			for _, job := range data.Exports {
+				if job.TenantID != tenantID || !jobMatches(query, actor, job.Status, job.RequestedBy, job.Query.OperationID, job.CreatedAt) {
+					continue
+				}
+				items = append(items, domain.SummarizeExport(job))
 			}
-			items = append(items, domain.SummarizeExport(job))
+			return nil
+		}); err != nil {
+			return err
 		}
-		return nil
+		if err := opCtx.Err(); err != nil {
+			return err
+		}
+		var err error
+		result, err = pageJobs(s, tenantID, actor, "exports", query, items, func(item domain.ExportSummary) jobPosition {
+			return jobPosition{CreatedAt: item.CreatedAt, ID: item.ID}
+		})
+		if err != nil {
+			return err
+		}
+		return opCtx.Err()
 	})
 	if err != nil {
 		return domain.JobPage[domain.ExportSummary]{}, err
 	}
-	return pageJobs(s, tenantID, actor, "exports", query, items, func(item domain.ExportSummary) jobPosition {
-		return jobPosition{CreatedAt: item.CreatedAt, ID: item.ID}
-	})
+	return result, nil
 }
 
 // ListRestores's actionable view excludes the requesting actor. The HTTP
@@ -50,25 +64,39 @@ func (s *Service) ListRestores(ctx context.Context, tenantID, actor string, quer
 	if err != nil {
 		return domain.JobPage[domain.RestoreRun]{}, err
 	}
-	items := []domain.RestoreRun{}
-	err = s.Store.ReadControl(ctx, func(data *store.Snapshot) error {
-		for _, run := range data.RestoreRuns {
-			if run.TenantID != tenantID || !jobMatches(query, actor, run.Status, run.CreatedBy, run.OperationID, run.CreatedAt) {
-				continue
+	var result domain.JobPage[domain.RestoreRun]
+	err = s.Store.WithOperation(ctx, func(opCtx context.Context) error {
+		items := []domain.RestoreRun{}
+		if err := s.Store.ReadControl(opCtx, func(data *store.Snapshot) error {
+			for _, run := range data.RestoreRuns {
+				if run.TenantID != tenantID || !jobMatches(query, actor, run.Status, run.CreatedBy, run.OperationID, run.CreatedAt) {
+					continue
+				}
+				if query.View == "actionable" && (run.Status != domain.RestoreStatusPendingApproval || run.CreatedBy == "" || run.CreatedBy == actor) {
+					continue
+				}
+				items = append(items, run)
 			}
-			if query.View == "actionable" && (run.Status != domain.RestoreStatusPendingApproval || run.CreatedBy == "" || run.CreatedBy == actor) {
-				continue
-			}
-			items = append(items, run)
+			return nil
+		}); err != nil {
+			return err
 		}
-		return nil
+		if err := opCtx.Err(); err != nil {
+			return err
+		}
+		var err error
+		result, err = pageJobs(s, tenantID, actor, "restores", query, items, func(item domain.RestoreRun) jobPosition {
+			return jobPosition{CreatedAt: item.CreatedAt, ID: item.ID}
+		})
+		if err != nil {
+			return err
+		}
+		return opCtx.Err()
 	})
 	if err != nil {
 		return domain.JobPage[domain.RestoreRun]{}, err
 	}
-	return pageJobs(s, tenantID, actor, "restores", query, items, func(item domain.RestoreRun) jobPosition {
-		return jobPosition{CreatedAt: item.CreatedAt, ID: item.ID}
-	})
+	return result, nil
 }
 
 func normalizeJobQuery(tenantID, actor, kind string, query domain.JobQuery) (domain.JobQuery, error) {

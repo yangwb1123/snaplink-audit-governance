@@ -16,8 +16,12 @@ valid ledgered_at, and no-store on both responses. It does not prove the
 external business operation, outbox/relay delivery, Kafka, ClickHouse, or
 whole-chain completeness.
 
-The Bearer credential is read only from AUDIT_FACT_PROBE_BEARER. It is never
-accepted as an argument and never printed.
+The Bearer credential is read only from AUDIT_FACT_PROBE_BEARER. When
+PLATFORM_ENV_FILE is explicitly set, the credential is read in place from that
+private file through the shared allow-list loader; the file is authoritative
+and ambient AUDIT_FACT_PROBE_BEARER is not used as a fallback. When the path is
+unset, the existing direct environment credential remains supported. The token
+is never accepted as an argument and never printed.
 
 Exit codes: 0 verified, 1 failed evidence/authorization/read, 2 not executed
 (missing input/credential or unavailable service).
@@ -38,7 +42,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from platform_private_env import PrivateEnvError, read_private_env
+
 TOKEN_ENV = "AUDIT_FACT_PROBE_BEARER"
+ENV_FILE_ENV = "PLATFORM_ENV_FILE"
 DEFAULT_TIMEOUT_SECONDS = 5.0
 MAX_TIMEOUT_SECONDS = 30.0
 DEFAULT_MAX_BODY_BYTES = 1024 * 1024
@@ -157,16 +164,9 @@ def _config(argv: list[str] | None) -> dict:
     if not MIN_MAX_BODY_BYTES <= args.max_body_bytes <= MAX_MAX_BODY_BYTES:
         raise NotExecuted("invalid_input")
 
-    token = os.environ.get(TOKEN_ENV, "")
-    if not token:
-        raise NotExecuted("missing_credentials")
-    if not token.isascii() or token != token.strip() or any(
-        ord(char) < 0x20 or ord(char) == 0x7F for char in token
-    ):
-        raise NotExecuted("invalid_credentials")
-
     operation_id = None if args.operation_id is None else _require_text(args.operation_id)
     correlation_id = None if args.correlation_id is None else _require_text(args.correlation_id)
+    token = _credential()
     return {
         "base_url": base_url,
         "tenant": tenant,
@@ -181,6 +181,26 @@ def _config(argv: list[str] | None) -> dict:
         "max_body_bytes": args.max_body_bytes,
         "token": token,
     }
+
+
+def _credential() -> str:
+    if ENV_FILE_ENV in os.environ:
+        try:
+            selected = read_private_env(
+                os.environ.get(ENV_FILE_ENV, ""), frozenset({TOKEN_ENV})
+            )
+        except PrivateEnvError as error:
+            raise NotExecuted(error.reason) from None
+        token = selected[TOKEN_ENV]
+    else:
+        token = os.environ.get(TOKEN_ENV, "")
+        if not token:
+            raise NotExecuted("missing_credentials")
+    if not token.isascii() or token != token.strip() or any(
+        ord(char) < 0x20 or ord(char) == 0x7F for char in token
+    ):
+        raise NotExecuted("invalid_credentials")
+    return token
 
 
 def _endpoint(base_url: str, event_id: str, receipt: bool, tenant: str) -> str:

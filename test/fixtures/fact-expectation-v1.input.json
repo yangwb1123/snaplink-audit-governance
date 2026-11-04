@@ -1,0 +1,1 @@
+{"tenant_id":"platform-local","event_id":"fixture-external-fact-1","source_system":"fixture-external.source","event_type":"fixture.external.security","schema_id":"fixture.external.security","schema_version":1,"operation_id":"fixture-operation-1","correlation_id":"fixture-correlation-1","fact_kind":"file.created"}

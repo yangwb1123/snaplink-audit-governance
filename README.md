@@ -25,8 +25,12 @@ Snaplink Audit Governance 是面向多租户、多业务系统的审计与治理
 - [Outbox writer inventory and rollout verification](docs/outbox-writer-rollout.md)
 - [术语表](docs/GLOSSARY.md)
 - [工程门禁](docs/ENGINEERING_GATE.md) — `python3 cli.py quality` 的阶段清单与设计约束
+- [核心本地验收入口](docs/CORE_ACCEPTANCE.md) — `make core-acceptance` 与有限证据矩阵（不替代完整工程、真实平台或发布验收）
 - [契约同步](docs/CONTRACT_SYNC.md) — OpenAPI / AsyncAPI / Proto 三条线的漂移防线
 - [部署 / 回滚 runbook](docs/DEPLOY_RUNBOOK.md) — WORM COMPLIANCE 门禁、cutover、一致性键、全栈验证
+- [Web 目录变更结果核对](web/README.md#目录变更结果核对) — 来源/Schema 未知提交先只读核对、不盲重发；独立 `make web-catalog-e2e` 验收（不替代原11场景或真实业务 relay）
+- [本地外证预期清单](docs/FACT_EXPECTATION.md) — 事件详情原字节本地字段核对、离线生成与独立 `make web-facts-e2e`；未签名清单不证明真实 relay 或全链
+- [导出与法律保留高级范围](docs/GOVERNANCE_SCOPE.md) — 全14项已支持谓词、配对校验与遮蔽摘要；独立 `make web-scope-e2e`，不扩权限或业务执行
 - [平台批次联合核查报告（G1–G8 门禁矩阵快照）](docs/platform-gate-status.md)
 - [Aero 平台联调](docs/PLATFORM_INTEGRATION.md) — Snaplink 身份 + Aero ID/IM/Vault 来源 + Console 兼容读的本机端到端验证
 - ADR：[0001 消息传输与接入](docs/adr/ADR-0001.md) · [0002 事件编码与 Schema 兼容](docs/adr/ADR-0002.md) · [0003 哈希链分段与检查点](docs/adr/ADR-0003.md) · [0004 查询投影与租户路由](docs/adr/ADR-0004.md) · [0005 合规归档与密钥](docs/adr/ADR-0005.md) · [0006 租户 ID 键框架校验](docs/adr/ADR-0006.md) · [0007 开发认证默认失败关闭](docs/adr/ADR-0007.md) · [0010 API/worker 签名与归档一致性键](docs/adr/ADR-0010.md) · [0011 发布确认与主动对账](docs/adr/ADR-0011.md) · [0012 投影确认与重建](docs/adr/ADR-0012.md) · [0013 固定查询与投影候选](docs/adr/ADR-0013.md) · [0014 导出队列预算与调度](docs/adr/ADR-0014.md) · [0015 HotFirst 断点恢复](docs/adr/ADR-0015.md) · [0016 租户治理摘要](docs/adr/ADR-0016.md) · [0017 文件数据安全 I/O](docs/adr/ADR-0017.md) · [0018 TLS/DLQ 文件边界](docs/adr/ADR-0018.md) · [0019 导出租约与执行 fencing](docs/adr/ADR-0019.md) · [0020 导出取消与关联重试](docs/adr/ADR-0020.md) · [0021 密封对象检查点与终态续跑](docs/adr/ADR-0021.md) · [0022 导出访问的认证 Hold 与锁外复核](docs/adr/ADR-0022.md) · [0023 固定成员计划与 selected 阶段续跑](docs/adr/ADR-0023.md) · [0024 逐页生成检查点](docs/adr/ADR-0024.md) · [0025 分页时间线的锁外认证取证](docs/adr/ADR-0025.md) · [0026 Console 页与 facets 的锁外认证读取](docs/adr/ADR-0026.md) · [0027 操作摘要的锁外认证读取](docs/adr/ADR-0027.md) · [0028 操作回放的锁外认证取证](docs/adr/ADR-0028.md) · [0029 导出创建与新后继的认证 Hold 预检](docs/adr/ADR-0029.md) · [0030 普通查询参考初页的认证前置](docs/adr/ADR-0030.md) · [0031 旧全量时间线与聚合回放的认证读取](docs/adr/ADR-0031.md) · [0032 按坐标读取的回执与精确 Schema 正文绑定](docs/adr/ADR-0032.md) · [0033 回执元数据的身份绑定、索引与共享预算](docs/adr/ADR-0033.md) · [0034 既有 Hold 控制写的 CAS 重判与零证据重写](docs/adr/ADR-0034.md) · [0035 既有恢复决策的控制 CAS 重判](docs/adr/ADR-0035.md) · [0036 文件自审计描述符关闭与夹具生命周期](docs/adr/ADR-0036.md) · [0037 导出执行器尾读保留与原子唤醒交接](docs/adr/ADR-0037.md) · [0038 既有恢复申请创建的控制增量提交](docs/adr/ADR-0038.md) · [0039 既有留存配置写的控制 CAS 重判](docs/adr/ADR-0039.md) · [0040 既有 Schema 注册的控制 CAS 与演进重判](docs/adr/ADR-0040.md) · [0041 既有来源更新的控制 CAS 与当前记录重判](docs/adr/ADR-0041.md) · [0042 既有来源创建的控制 CAS 与当前唯一性重判](docs/adr/ADR-0042.md) · [0043 既有恢复详情的控制面读取与单次预算](docs/adr/ADR-0043.md) · [0044 既有留存配置的控制面读取与单次预算](docs/adr/ADR-0044.md) · [0045 跨租户单事件读取的锁外归档认证与单次预算](docs/adr/ADR-0045.md) · [0046 控制深拷贝成本分离与账本正查找提示](docs/adr/ADR-0046.md)
@@ -223,8 +227,26 @@ make web-check     # 单测、类型检查、lint、生产构建
 make web-stack-up  # Snaplink Hosted Login + PKCE + Audit API 完整本机联调
 ```
 
-Snaplink 必须注册 public client `audit-governance-web`；完整回调、代理和容器部署配置见
+Snaplink 必须已注册 public client `audit-governance-web`；完整回调、代理和容器部署配置见
 [`web/README.md`](web/README.md)。
+
+### 当前生产资产 + 真实身份的有限浏览器证据
+
+既有本机 IdP、admin 测试账号及最小权限已准备，且 Linux、Go ≥1.26.10、Node ≥20、
+已安装的 Web 锁定依赖（Playwright 1.60.0）及 Google Chrome 可用时，单条公共入口：
+
+```sh
+AUDIT_WEB_EVIDENCE_AUTHORIZED=true PLATFORM_ENV_FILE=/path/to/private/platform.env AUDIT_WEB_EVIDENCE_OUTPUT_DIR=/path/to/new-private-evidence make web-evidence-e2e
+```
+
+目录必须在仓库外、父目录已存在、末级全新；文件仅白名单读取 `SNAPLINK_ADMIN_PASSWORD`，
+显式坏路径/缺键不回退，不接受密码 argv，也不安装/下载依赖。此入口新构建当前 Go API
+和 Vite 生产资产，验证自有 API PID 的 listener，直接调用仓内独立的 11 项 evidence
+profile；不使用旧 `:5178` Vite 或共享 `:28089` API。只有固定报告 11/11、源码/资产
+复核及自有进程 stop/wait 全成功才退出 0。完整前置、私有产物与证据边界见
+[平台 Web 证据契约](docs/PLATFORM_INTEGRATION.md#31-可复现的生产-web-证据入口)。
+此处提供入口，不宣称当前真实平台/浏览器已验收；不证明 Flutter Hosted UI、真实业务
+relay、生产 WORM/容量、安全发布或完整工程门禁通过。
 
 ## 契约与运维文档
 
@@ -288,3 +310,19 @@ HTTP 原平台权限、签名租户过滤/显式选择与必要事件读自审�
 治理 worker 的私有 pass 目录读取另用 `ReadControl` 保留既有首租户完整步骤后再中止
 的撤回协议，不 detach 原 context、不重试、不吞真实 backend 错误；公共目录接口的
 预取消失败关闭保持。此兼容路径不是新的公开读取旁路，见同一 ADR。
+
+## 工作列表读取的局部边界
+
+公共 `ListExports` / `ListRestores` 原本已用 `ReadControl`；现在在 Store 闭包外以
+一次 `WithOperation` 覆盖读取、原筛选、游标绑定/验签、排序/分页及最终 `opCtx.Err`。
+`normalizeJobQuery` 原验证仍先行；读取错误先传播，捕获后先检查撤回再处理游标。
+预取消合法查询零 Load，取消时不再验证后置游标；继承 caller 值、原 operation 和
+更早 deadline，不重计时/重试，失败或撤回均返回零页（无 items/count/cursor）。
+精确 tenant/actor、all/mine/actionable（排除申请人）、原状态/申请人/operation/半开
+时间筛选、CreatedAt/ID 降序和全匹配 count 保持；空成功 items 非 nil，返回切片与
+时间指针独占。HMAC 仍绑定 tenant/actor/kind/筛选，PageSize 仍不绑定。
+
+列表不 Save、追加读事实或访问 WORM；它不是证据认证、当前 Hold 下载权、审批授权、
+业务执行或固定成员/一致快照证明。详情/下载 Hold 门禁、审批原子职责分离、worker、
+租约/阶段 fencing 和状态机不变；v1 全快照与共享 control 历史成本仍在，此局部修复
+不证明旧累计超时根因、生产容量或项目/发布验收完成。

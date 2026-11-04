@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte'
+  import { get } from 'svelte/store'
   import { RequestScope } from '../api/requestScope'
   import ReadState from '../components/ReadState.svelte'
   import {
@@ -15,7 +16,13 @@
   import { useAuditApi } from '../api/useAuditApi'
   import type { AdminAction, EventSchema, RetentionPolicy, RetentionReport, SourceSystem, Tenant } from '../api/types'
   import { can } from '../auth/claims'
-  import { authState } from '../auth/store'
+  import { authState, type AuthState } from '../auth/store'
+  import CatalogWriteReview from '../components/CatalogWriteReview.svelte'
+  import {
+    acknowledgesSchema, acknowledgesSource, definiteCatalogRejection, reviewSchemas, reviewSources,
+    snapshotSchema, snapshotSource, validObservation,
+    type CatalogReviewState, type SchemaSubmission, type SourceSubmission,
+  } from './catalogWrite'
   import ErrorNotice from '../components/ErrorNotice.svelte'
   import PageHeader from '../components/PageHeader.svelte'
   import StatusBadge from '../components/StatusBadge.svelte'
@@ -54,7 +61,14 @@
   const currentContext = $derived(loadedContext === context)
   const actions = $derived(currentContext ? actionRead.items : [])
   const contractKnown = $derived(scoped && currentContext && sourceRead.status === 'success' && schemaRead.status === 'success' && sourceRead.generation === contractGeneration && schemaRead.generation === contractGeneration)
-  onDestroy(() => allScopes.forEach((scope) => scope.dispose()))
+  onDestroy(() => {
+    catalogAlive = false
+    unsubscribeCatalogAuth()
+    revokeCatalogWorkflow() // retire keys/generation before best-effort abort
+    allScopes.forEach((scope) => scope.dispose())
+    Object.values(reviews).forEach((scope) => scope.dispose())
+    lastCatalogState = null; lastCatalogSession = null; lastCatalogBinding = ''
+  })
 
   function begin(scope: RequestScope) {
     const request = scope.next()
@@ -122,7 +136,8 @@
       if (result.items.some((item) => item.tenant_id !== tenant)) throw new Error('目录记录与当前租户不匹配')
       return result
     }
-    editingSource = null; selectedSchemaKey = ''
+    if (!sourceAttempt) editingSource = null
+    selectedSchemaKey = ''
     void readList(sourceRead, reads.sources, async (signal) => checkTenant(await api.listSources(tenantId, signal)), contractGeneration)
     void readList(schemaRead, reads.schemas, async (signal) => checkTenant(await api.listSchemas(tenantId, signal)), contractGeneration)
   }
@@ -245,29 +260,41 @@
     sourceError = null
   }
   async function createSource(): Promise<void> {
-    if (!writable || !scoped || sourceBusy) return
-    const request = begin(writes.sources)
+    if (!catalogReady() || sourceBusy || sourceAttempt || !sourceId.trim() || !sourceName.trim()) return
+    const submission = snapshotSource('create', { id: sourceId.trim(), tenant_id: tenantId ?? get(authState).session?.tenantId ?? '', name: sourceName.trim(), allowed_client_ids: clientIds(sourceClients), active: true })
+    const selector = tenantId
+    const request = beginCatalog(writes.sources)
+    sourceAttempt = submission; sourceReview = 'idle'
     sourceError = null; sourceBusy = true
     try {
-      await useAuditApi().createSource({ id: sourceId.trim(), tenant_id: tenantId ?? session?.tenantId ?? '', name: sourceName.trim(), allowed_client_ids: clientIds(sourceClients), active: true }, tenantId, request.signal)
+      const result: unknown = await useAuditApi({ signal: request.signal }).createSource({ ...submission.value, allowed_client_ids: [...submission.value.allowed_client_ids] }, selector, request.signal)
       if (!request.current()) return
+      if (!acknowledgesSource(submission, result)) return
+      sourceAttempt = null
       sourceId = ''; sourceName = ''; sourceClients = ''
       refreshContracts(); refreshActions()
     } catch (cause) {
-      if (request.current()) sourceError = cause
+      if (!request.current()) return
+      if (definiteCatalogRejection(cause)) { sourceAttempt = null; sourceError = cause }
     } finally { if (request.current()) sourceBusy = false; request.finish() }
   }
   async function updateSource(): Promise<void> {
-    if (!editingSource || !writable || !scoped || sourceBusy) return
-    const request = begin(writes.sources)
+    if (!catalogReady() || !editingSource || sourceBusy || sourceAttempt || !editSourceName.trim()) return
+    const submission = snapshotSource('update', { tenant_id: tenantId ?? get(authState).session?.tenantId ?? '', id: editingSource.id, name: editSourceName.trim(), allowed_client_ids: clientIds(editSourceClients), active: editSourceActive })
+    const selector = tenantId
+    const request = beginCatalog(writes.sources)
+    sourceAttempt = submission; sourceReview = 'idle'
     sourceBusy = true; sourceError = null
     try {
-      await useAuditApi().updateSource({ id: editingSource.id, name: editSourceName.trim(), allowed_client_ids: clientIds(editSourceClients), active: editSourceActive }, tenantId, request.signal)
+      const result: unknown = await useAuditApi({ signal: request.signal }).updateSource({ id: submission.value.id, name: submission.value.name, allowed_client_ids: [...submission.value.allowed_client_ids], active: submission.value.active }, selector, request.signal)
       if (!request.current()) return
+      if (!acknowledgesSource(submission, result)) return
+      sourceAttempt = null
       editingSource = null
       refreshContracts(); refreshActions()
     } catch (cause) {
-      if (request.current()) sourceError = cause
+      if (!request.current()) return
+      if (definiteCatalogRejection(cause)) { sourceAttempt = null; sourceError = cause }
     } finally { if (request.current()) sourceBusy = false; request.finish() }
   }
 
@@ -300,7 +327,7 @@
     return fields?.length ? fields.join(', ') : '未配置'
   }
   async function createSchema(): Promise<void> {
-    if (!writable || !scoped || schemaBusy) return
+    if (!catalogReady() || schemaBusy || schemaAttempt || !schemaId.trim() || !eventType.trim() || !Number.isSafeInteger(schemaVersion) || schemaVersion < 1) return
     schemaError = null
     const fieldPolicy = {
       requiredFields: parseSchemaFieldList(requiredFields),
@@ -313,22 +340,24 @@
       schemaError = new Error(policyError)
       return
     }
-    const request = begin(writes.schemas)
-    schemaBusy = true
+    const submission = snapshotSchema({
+      tenant_id: tenantId ?? get(authState).session?.tenantId ?? '', schema_id: schemaId.trim(),
+      version: schemaVersion, event_type: eventType.trim(), classification, active: true,
+      required_fields: fieldPolicy.requiredFields, allowed_fields: fieldPolicy.allowedFields,
+      encrypted_fields: fieldPolicy.encryptedFields, searchable_fields: fieldPolicy.searchableFields,
+    })
+    const selector = tenantId
+    const request = beginCatalog(writes.schemas)
+    schemaAttempt = submission; schemaReview = 'idle'; schemaBusy = true
     try {
-      await useAuditApi().createSchema({
-        tenant_id: tenantId ?? session?.tenantId ?? '',
-        schema_id: schemaId.trim(),
-        version: schemaVersion,
-        event_type: eventType.trim(),
-        required_fields: fieldPolicy.requiredFields,
-        allowed_fields: fieldPolicy.allowedFields,
-        encrypted_fields: fieldPolicy.encryptedFields,
-        searchable_fields: fieldPolicy.searchableFields,
-        classification,
-        active: true,
-      }, tenantId, request.signal)
+      const result: unknown = await useAuditApi({ signal: request.signal }).createSchema({
+        ...submission.value,
+        required_fields: [...submission.value.required_fields], allowed_fields: [...submission.value.allowed_fields],
+        encrypted_fields: [...submission.value.encrypted_fields], searchable_fields: [...submission.value.searchable_fields],
+      }, selector, request.signal)
       if (!request.current()) return
+      if (!acknowledgesSchema(submission, result)) return
+      schemaAttempt = null
       schemaId = ''
       eventType = ''
       schemaVersion = 1
@@ -339,8 +368,121 @@
       searchableFields = ''
       refreshContracts(); refreshActions()
     } catch (cause) {
-      if (request.current()) schemaError = cause
+      if (!request.current()) return
+      if (definiteCatalogRejection(cause)) { schemaAttempt = null; schemaError = cause }
     } finally { if (request.current()) schemaBusy = false; request.finish() }
+  }
+
+  // This page owns independent Source and Schema write/review tickets. These
+  // observers retire only this workflow; the existing directory effect and
+  // Shell remain the owners of their original refresh/remount protocol.
+  const reviews = { sources: new RequestScope(), schemas: new RequestScope() }
+  let sourceAttempt = $state.raw<SourceSubmission | null>(null)
+  let schemaAttempt = $state.raw<SchemaSubmission | null>(null)
+  let sourceReview = $state<CatalogReviewState>('idle')
+  let schemaReview = $state<CatalogReviewState>('idle')
+  let sourceReviewKey = Symbol(), schemaReviewKey = Symbol()
+  let catalogGeneration = Symbol()
+  let catalogAlive = true
+  let lastCatalogTenant = untrack(() => tenantId)
+  let lastCatalogState: AuthState | null = get(authState)
+  let lastCatalogSession = get(authState).session
+  let lastCatalogBinding = catalogAuthBinding(get(authState))
+  let firstCatalogNotification = true
+  const unsubscribeCatalogAuth = authState.subscribe((state) => {
+    if (firstCatalogNotification) { firstCatalogNotification = false; return }
+    const binding = catalogAuthBinding(state)
+    if (state === lastCatalogState && state.session === lastCatalogSession && binding === lastCatalogBinding) return
+    lastCatalogState = state; lastCatalogSession = state.session; lastCatalogBinding = binding
+    revokeCatalogWorkflow()
+  })
+  $effect(() => {
+    const selector = tenantId
+    untrack(() => {
+      if (selector === lastCatalogTenant) return
+      lastCatalogTenant = selector
+      revokeCatalogWorkflow()
+    })
+  })
+
+  function catalogAuthBinding(state: AuthState): string {
+    const current = state.session
+    // Memory only. Object identity AND copied mutable credential/permission
+    // values are checked so even original-object ABA cannot revive a ticket.
+    return JSON.stringify([state.status, current?.subject, current?.tenantId, current?.platform,
+      current?.accessToken, current?.idToken, current?.expiresAt,
+      current ? [...current.permissions].sort() : [], current ? [...current.roles].sort() : []])
+  }
+  function revokeCatalogWorkflow(): void {
+    catalogGeneration = Symbol(); sourceReviewKey = Symbol(); schemaReviewKey = Symbol()
+    sourceAttempt = null; schemaAttempt = null; sourceReview = 'idle'; schemaReview = 'idle'
+    sourceBusy = false; schemaBusy = false; sourceError = null; schemaError = null
+    writes.sources.invalidate(); writes.schemas.invalidate()
+    reviews.sources.invalidate(); reviews.schemas.invalidate()
+  }
+  function syncCatalogContext(): void {
+    const state = get(authState), binding = catalogAuthBinding(state)
+    if (state === lastCatalogState && state.session === lastCatalogSession && binding === lastCatalogBinding && tenantId === lastCatalogTenant) return
+    lastCatalogState = state; lastCatalogSession = state.session; lastCatalogBinding = binding; lastCatalogTenant = tenantId
+    revokeCatalogWorkflow()
+  }
+  function catalogReady(): boolean {
+    syncCatalogContext()
+    const state = get(authState), current = state.session
+    return Boolean(catalogAlive && state.status === 'authenticated' && current && current.expiresAt > Date.now() &&
+      can(current, 'audit:policy:read') && can(current, 'audit:policy:write') &&
+      (current.platform ? tenantId : current.tenantId && (!tenantId || tenantId === current.tenantId)))
+  }
+  function beginCatalog(scope: RequestScope) {
+    const request = scope.next(), generation = catalogGeneration, selector = tenantId
+    return { ...request, current: () => {
+      syncCatalogContext()
+      return catalogReady() && request.current() && generation === catalogGeneration && selector === tenantId
+    } }
+  }
+  async function reviewSource(): Promise<void> {
+    if (!catalogReady() || !sourceAttempt || sourceBusy || sourceReview === 'loading') return
+    const submission = sourceAttempt, selector = tenantId
+    const request = beginCatalog(reviews.sources), key = Symbol()
+    sourceReviewKey = key; sourceReview = 'loading'
+    const current = () => request.current() && sourceReviewKey === key && sourceAttempt === submission
+    try {
+      const result: unknown = await useAuditApi({ signal: request.signal }).listSources(selector, request.signal)
+      if (current()) sourceReview = reviewSources(submission, result)
+    } catch {
+      if (current()) sourceReview = 'unavailable'
+    } finally { request.finish() }
+  }
+  async function reviewSchema(): Promise<void> {
+    if (!catalogReady() || !schemaAttempt || schemaBusy || schemaReview === 'loading') return
+    const submission = schemaAttempt, selector = tenantId
+    const request = beginCatalog(reviews.schemas), key = Symbol()
+    schemaReviewKey = key; schemaReview = 'loading'
+    const current = () => request.current() && schemaReviewKey === key && schemaAttempt === submission
+    try {
+      const result: unknown = await useAuditApi({ signal: request.signal }).listSchemas(selector, request.signal)
+      if (current()) schemaReview = reviewSchemas(submission, result)
+    } catch {
+      if (current()) schemaReview = 'unavailable'
+    } finally { request.finish() }
+  }
+  function cancelSourceReview(): void {
+    if (sourceReview !== 'loading') return
+    sourceReviewKey = Symbol(); sourceReview = 'idle'
+    reviews.sources.invalidate()
+  }
+  function cancelSchemaReview(): void {
+    if (schemaReview !== 'loading') return
+    schemaReviewKey = Symbol(); schemaReview = 'idle'
+    reviews.schemas.invalidate()
+  }
+  function editSourceAgain(): void {
+    if (!catalogReady() || !sourceAttempt || sourceBusy || !validObservation(sourceReview)) return
+    sourceReviewKey = Symbol(); sourceAttempt = null; sourceReview = 'idle'; sourceError = null
+  }
+  function editSchemaAgain(): void {
+    if (!catalogReady() || !schemaAttempt || schemaBusy || !validObservation(schemaReview)) return
+    schemaReviewKey = Symbol(); schemaAttempt = null; schemaReview = 'idle'; schemaError = null
   }
 
   // Retention management
@@ -434,9 +576,12 @@
         <IrisFormField label="Source ID"><IrisInput value={sourceId} oninput={(event) => (sourceId = event.currentTarget.value)} /></IrisFormField>
         <IrisFormField label="名称"><IrisInput value={sourceName} oninput={(event) => (sourceName = event.currentTarget.value)} /></IrisFormField>
         <IrisFormField label="允许的 client_id（逗号分隔）"><IrisInput value={sourceClients} oninput={(event) => (sourceClients = event.currentTarget.value)} /></IrisFormField>
-        <IrisButton variant="solid" disabled={!writable || sourceBusy || !sourceId.trim() || !sourceName.trim()} onclick={() => void createSource()}>添加来源</IrisButton>
+        <IrisButton variant="solid" disabled={!writable || sourceBusy || Boolean(sourceAttempt) || !sourceId.trim() || !sourceName.trim()} onclick={() => void createSource()}>添加来源</IrisButton>
       </div>
       <ErrorNotice error={sourceError} />
+      {#if sourceAttempt && !sourceBusy}
+        <CatalogWriteReview kind="source" tenant={sourceAttempt.value.tenant_id} target={sourceAttempt.value.id} operation={sourceAttempt.operation === 'create' ? '添加来源' : '保存绑定'} configuration={sourceAttempt.value} state={sourceReview} enabled={writable && scoped} onRead={() => void reviewSource()} onCancel={cancelSourceReview} onEdit={editSourceAgain} />
+      {/if}
       <p class="table-hint">{writable ? '选择来源行可编辑精确 Client 绑定与启用状态。' : '当前会话仅可查看来源。'}</p>
       <ReadState loading={sourceRead.status === 'loading'} error={sourceRead.error} empty={sourceRead.status === 'success' && sources.length === 0} loadingLabel="正在读取来源…" emptyLabel="暂无来源" onRetry={refreshContracts}>
       <div class="data-table-wrap"><table class="data-table"><thead><tr><th>Source ID</th><th>名称</th><th>允许的 Snaplink Client</th><th>状态</th><th></th></tr></thead><tbody>
@@ -450,7 +595,7 @@
           <IrisFormField label="名称"><IrisInput value={editSourceName} oninput={(event) => (editSourceName = event.currentTarget.value)} /></IrisFormField>
           <IrisFormField label="允许的 client_id（逗号分隔）"><IrisInput value={editSourceClients} oninput={(event) => (editSourceClients = event.currentTarget.value)} /></IrisFormField>
           <label class="switch-field"><span>允许写入</span><IrisSwitch checked={editSourceActive} onChange={(next) => (editSourceActive = next)} /></label>
-          <div class="button-row"><IrisButton variant="solid" disabled={sourceBusy || !editSourceName.trim()} onclick={() => void updateSource()}>{sourceBusy ? '保存中…' : '保存绑定'}</IrisButton><IrisButton variant="outline" disabled={sourceBusy} onclick={() => (editingSource = null)}>取消</IrisButton></div>
+          <div class="button-row"><IrisButton variant="solid" disabled={!writable || sourceBusy || Boolean(sourceAttempt) || !editSourceName.trim()} onclick={() => void updateSource()}>{sourceBusy ? '保存中…' : '保存绑定'}</IrisButton><IrisButton variant="outline" disabled={sourceBusy} onclick={() => (editingSource = null)}>取消</IrisButton></div>
         </div></div>
       {/if}
     </IrisCard>
@@ -463,7 +608,7 @@
         <IrisFormField label="事件类型"><IrisInput value={eventType} oninput={(event) => (eventType = event.currentTarget.value)} /></IrisFormField>
         <IrisFormField label="版本"><IrisInput type="number" min={1} value={schemaVersion} oninput={(event) => (schemaVersion = Number(event.currentTarget.value))} /></IrisFormField>
         <IrisFormField label="数据分级"><IrisSelect items={classificationItems} value={classification} onValueChange={(value) => (classification = String(value))} /></IrisFormField>
-        <IrisButton variant="solid" disabled={schemaBusy || !writable || !schemaId.trim() || !eventType.trim() || !Number.isInteger(schemaVersion) || schemaVersion < 1} onclick={() => void createSchema()}>{schemaBusy ? '注册中…' : '注册 Schema'}</IrisButton>
+        <IrisButton variant="solid" disabled={schemaBusy || Boolean(schemaAttempt) || !writable || !schemaId.trim() || !eventType.trim() || !Number.isSafeInteger(schemaVersion) || schemaVersion < 1} onclick={() => void createSchema()}>{schemaBusy ? '注册中…' : '注册 Schema'}</IrisButton>
       </div>
       <div class="schema-policy-form">
         <IrisFormField label="必填字段（逗号分隔）"><IrisInput value={requiredFields} placeholder="event_id, actor.id, resource" oninput={(event) => (requiredFields = event.currentTarget.value)} /></IrisFormField>
@@ -473,6 +618,9 @@
       </div>
       <p class="table-hint">留空允许字段表示不限制 payload 键；可搜索字段生成租户隔离摘要，不要求同时加密。</p>
       <ErrorNotice error={schemaError} />
+      {#if schemaAttempt && !schemaBusy}
+        <CatalogWriteReview kind="schema" tenant={schemaAttempt.value.tenant_id} target={`${schemaAttempt.value.schema_id} v${schemaAttempt.value.version}`} operation="注册 Schema" configuration={schemaAttempt.value} state={schemaReview} enabled={writable && scoped} onRead={() => void reviewSchema()} onCancel={cancelSchemaReview} onEdit={editSchemaAgain} />
+      {/if}
       <ReadState loading={schemaRead.status === 'loading'} error={schemaRead.error} empty={schemaRead.status === 'success' && schemas.length === 0} loadingLabel="正在读取 Schema…" emptyLabel="暂无 Schema" onRetry={refreshContracts}>
       <div class="data-table-wrap"><table class="data-table"><thead><tr><th>Schema ID</th><th>版本</th><th>事件类型</th><th>分级</th><th>状态</th></tr></thead><tbody>
         {#each schemaRows as schema (schema.row_key)}

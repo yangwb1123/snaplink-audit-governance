@@ -1,12 +1,14 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte'
+  import { get } from 'svelte/store'
   import { IrisButton, IrisDescriptions, IrisDrawer, IrisDrawerContent, IrisDrawerTitle } from '@iris-ui-kit/svelte'
   import { ApiError } from '../api/client'
   import { RequestScope } from '../api/requestScope'
   import { useAuditApi } from '../api/useAuditApi'
   import type { AuditEvent, EventReceipt } from '../api/types'
   import { can } from '../auth/claims'
-  import { authState } from '../auth/store'
+  import { authState, type AuthState } from '../auth/store'
+  import FactExpectationPanel from '../features/facts/FactExpectationPanel.svelte'
   import FieldDiff from '../components/FieldDiff.svelte'
   import ReadState from '../components/ReadState.svelte'
   import { formatDate } from '../components/format'
@@ -15,7 +17,7 @@
 
   let { eventId, tenantId, onClose }: { eventId: string; tenantId?: string; onClose: () => void } = $props()
   const session = $derived($authState.session)
-  const allowed = $derived(Boolean(session && can(session, 'audit:event:read') && (session.platform ? tenantId : session.tenantId && (!tenantId || tenantId === session.tenantId))))
+  const allowed = $derived(liveAllowed($authState))
   const operationAllowed = $derived(Boolean(session && can(session, 'audit:operation:read')))
   const eventReads = new RequestScope()
   const receiptReads = new RequestScope()
@@ -26,16 +28,64 @@
   let eventError = $state<unknown>(null)
   let receiptError = $state<unknown>(null)
   let notFound = $state(false)
-  onDestroy(() => { eventReads.dispose(); receiptReads.dispose() })
+  let contextKey = $state(Symbol())
+  let disposed = false
+
+  function liveAllowed(state: AuthState): boolean {
+    const current = state.session
+    return Boolean(!disposed && state.status === 'authenticated' && current && current.expiresAt > Date.now()
+      && can(current, 'audit:event:read') && (current.platform ? tenantId : current.tenantId && (!tenantId || tenantId === current.tenantId)))
+  }
+
+  function authBinding(state: AuthState): string {
+    const current = state.session
+    return JSON.stringify([state.status, current?.subject, current?.tenantId, current?.platform,
+      current?.accessToken, current?.idToken, current?.expiresAt,
+      current ? [...current.roles] : [], current ? [...current.permissions].sort() : []])
+  }
+
+  function withdraw(): void {
+    // Synchronous publication retirement precedes best-effort request abort.
+    contextKey = Symbol()
+    selected = null; receipt = null; eventError = null; receiptError = null
+    eventLoading = false; receiptLoading = false; notFound = false
+    eventReads.invalidate(); receiptReads.invalidate()
+  }
+
+  let previousAuth: AuthState | undefined
+  let previousSession: AuthState['session'] | undefined
+  let previousRoles: unknown
+  let previousPermissions: unknown
+  let previousBinding = ''
+  const unsubscribe = authState.subscribe(state => {
+    const binding = authBinding(state)
+    const changed = previousAuth !== undefined && (state !== previousAuth || state.session !== previousSession
+      || state.session?.roles !== previousRoles || state.session?.permissions !== previousPermissions || binding !== previousBinding)
+    previousAuth = state; previousSession = state.session
+    previousRoles = state.session?.roles; previousPermissions = state.session?.permissions; previousBinding = binding
+    // Skip initial delivery; this observer never authorizes or starts API reads.
+    if (changed) untrack(withdraw)
+  })
+  onDestroy(() => { disposed = true; unsubscribe(); withdraw(); eventReads.dispose(); receiptReads.dispose() })
+
+  function closeDetail(): void { withdraw(); onClose() }
 
   function begin(scope: RequestScope) {
     const request = scope.next()
-    const expectedSession = session, expectedTenant = tenantId, expectedId = eventId
-    return { ...request, current: () => request.current() && expectedSession === session && expectedTenant === tenantId && expectedId === eventId && allowed }
+    const expectedAuth = get(authState), expectedContext = contextKey
+    const expectedSession = expectedAuth.session, expectedTenant = tenantId, expectedId = eventId
+    const expectedRoles = expectedSession?.roles, expectedPermissions = expectedSession?.permissions
+    const binding = authBinding(expectedAuth)
+    return { ...request, current: () => {
+      const live = get(authState)
+      return request.current() && expectedContext === contextKey && expectedAuth === live && expectedSession === live.session
+        && expectedRoles === live.session?.roles && expectedPermissions === live.session?.permissions
+        && binding === authBinding(live) && expectedTenant === tenantId && expectedId === eventId && liveAllowed(live)
+    } }
   }
 
   async function loadEvent(): Promise<void> {
-    if (!allowed || eventHash(eventId) === '#events') return
+    if (!liveAllowed(get(authState)) || eventHash(eventId) === '#events') return
     const request = begin(eventReads)
     eventLoading = true; selected = null; eventError = null; notFound = false
     try {
@@ -51,7 +101,7 @@
   }
 
   async function loadReceipt(): Promise<void> {
-    if (!allowed || eventHash(eventId) === '#events') return
+    if (!liveAllowed(get(authState)) || eventHash(eventId) === '#events') return
     const request = begin(receiptReads)
     receiptLoading = true; receipt = null; receiptError = null
     try {
@@ -67,16 +117,14 @@
   $effect(() => {
     void session; void tenantId; void eventId
     untrack(() => {
-      eventReads.invalidate(); receiptReads.invalidate()
-      selected = null; receipt = null; eventError = null; receiptError = null
-      eventLoading = false; receiptLoading = false; notFound = false
+      withdraw()
       void loadEvent(); void loadReceipt()
     })
     return () => { eventReads.invalidate(); receiptReads.invalidate() }
   })
 </script>
 
-<IrisDrawer open={Boolean(eventId)} onOpenChange={(open) => !open && onClose()} size="min(720px, 92vw)">
+<IrisDrawer open={Boolean(eventId)} onOpenChange={(open) => !open && closeDetail()} size="min(720px, 92vw)">
   <IrisDrawerContent>
     <IrisDrawerTitle>审计事件详情</IrisDrawerTitle>
     <div class="drawer-body">
@@ -123,6 +171,7 @@
           {/if}
         </ReadState>
       {/if}
+      <FactExpectationPanel event={selected} {receipt} {eventId} tenantId={tenantId ?? session?.tenantId ?? ''} {contextKey} />
     </div>
   </IrisDrawerContent>
 </IrisDrawer>

@@ -15,7 +15,7 @@
   import StatusBadge from '../../components/StatusBadge.svelte'
   import { formatDate } from '../../components/format'
   import EvidenceScopeFields, { type DateRange } from '../../pages/EvidenceScopeFields.svelte'
-  import { buildEvidenceScopeQuery, defaultEvidenceRange, emptyEvidenceScope, evidenceScopeSummary, type EvidenceScopeDraft } from '../../pages/evidenceScope'
+  import { buildEvidenceScopeQuery, defaultEvidenceRange, emptyEvidenceScope, evidenceScopeSummary, evidenceScopeValidationError, type EvidenceScopeDraft } from '../../pages/evidenceScope'
   import { canAutoPollExport, shouldPollExport, EXPORT_POLL_INTERVAL_MS, EXPORT_POLL_MAX_ATTEMPTS } from '../../pages/governanceState'
   import { evidenceHash, navigateEvidence } from '../../pages/evidenceNavigation'
 
@@ -108,7 +108,7 @@
   async function create(): Promise<void> {
     if (!scopeReady) return
     const query = buildEvidenceScopeQuery(range, scope)
-    if (!query) { error = new Error('请选择有效且非空的导出时间范围'); return }
+    if (!query) { error = new Error(evidenceScopeValidationError(scope) ?? '请选择有效且非空的导出时间范围'); return }
     const ticket = scopedTicket(writes)
     creating = true
     error = null

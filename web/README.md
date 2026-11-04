@@ -22,6 +22,67 @@ M2M Client、租户来源与固定 Schema 版本。Aero ID/Vault 的 Source ID �
 刷新代次的两项均成功（包括成功的空列表）才重新评估，否则明确显示“契约状态未知”。
 保留策略仅在 API 明确返回 `404 not_found` 时显示未配置，不把失败当作默认策略。
 
+## 目录变更结果核对
+
+治理目录的来源创建、来源绑定修改和 Schema 注册沿用现有 `audit:policy:write` 权限。
+网络错误、499、5xx、未知错误或无法绑定到本次 tenant / id / version / 配置的成功响应，
+会保留只读提交快照并暂停本分区再次写入；明确的契约拒绝须 status 与 code 同时匹配。
+来源 create/update 共用屏障，Schema 独立，不影响另一个分区。成功仍按原协议刷新目录与
+自审计；不增加服务端幂等键、条件更新、身份授权或业务执行。
+
+“只读核对”每次仅 GET 对应来源或 Schema 目录，核对全部行形状、租户、目标唯一性及
+本次提交的全部配置字段。显示“当前配置一致 / 当前配置不同 / 当前未发现目标”；坏响应、
+混租户、重复或读取错误显示“无法核对当前配置”。数组按配置值比较，不因顺序不同误判；
+Schema 用精确 id+version 定位，Web 只核对可精确表示的正安全整数版本，不改变后端版本范围。
+Source/Schema ID 字符规则与 Go 的控制字符、空白及路径分隔符规则一致，不给历史目录添加
+写入上限或日期窗口。核对不改草稿、配置或自审计状态，不自动重试、轮询或重发写入。
+
+当前观察**不是本次提交的执行证明**；未发现不证明未执行。只有一次有效只读观察后，
+用户可明确点击“重新编辑（不重发）”解除本页屏障，该按钮本身零读零写。取消核对先失效
+请求代次再尽力 abort，仍保留未知屏障；旧成功、错误、401 或 finally 不影响后续等待。
+会话/凭据/权限代次、租户或页面实例变化会撤回工作流；同步通知不发起核对。状态只在本页
+内存，离开、重建会话或取消均不撤销已提交的写入、不证明回滚或可安全重发。
+
+独立的两场景公共浏览器入口（与原 11 场景分开）及授权示例见
+[平台指南 §3.2](../docs/PLATFORM_INTEGRATION.md#32-治理目录未知提交的独立浏览器验收)：
+`make web-catalog-e2e`。其中目录响应与写回故障均为明确受控夹具，身份 code/PKCE/JWT/JWKS
+仍真实；不调用真实来源/Schema 写接口，不冒充业务 relay 或共享部署升级。
+
+## 导出与法律保留高级范围
+
+原六个基础条件之外，“高级范围条件”原生折叠区现在提供 Target/Causation/Trace、
+Aggregate Type/ID、Stream、Payload Field/Digest 八项，完整映射已有14谓词 Query。
+折叠不丢值、不发请求，新增输入沿用 disabled；默认六键草稿、原日期/排他结束日、
+page_size1000、API参数/次数、权限/租户与创建/未知写/刷新/释放/下载状态机不变。
+
+Field/Digest 须 trim 后同时非空或同时空，单边固定提示且创建零请求、不清草稿。
+Digest 使用 password 输入；已保存范围完整显示高级谓词，但摘要只提示
+“字段摘要已设置（不展示值）”，不显示摘要原值或认证其正确性。历史条件不再 trim、
+改名或静默丢弃，单边历史条件提示“字段条件不完整”。草稿只页内存；明确创建后仍按
+原治理协议持久化条件并自审计，不新增幂等、回滚、身份能力或业务执行。
+
+格式与边界、独立固定2项公共 `make web-scope-e2e` 见
+[高级范围指南](../docs/GOVERNANCE_SCOPE.md)。它使用真实身份/当前生产 Web，但治理
+响应和写入均受控，不是真实导出/Hold 持久化或业务 relay；与原11/catalog2/facts2分开验收。
+
+## 本地外证字段核对
+
+事件详情新增“外证字段核对”：独立外部记录可经离线工具生成私有预期清单，选择后仅在
+显式点击“核对当前字段”时读取原字节。严格 UTF-8/平面 JSON、重复键/白名单与正安全
+整数校验，比较当前事件及回执身份、stream/sequence/hash、入账状态/标记和所选可选字段。
+字段结果只为 match/mismatch/unavailable；缺坏观察不补成功，不显示文件名或清单内容。
+选择/读取/比较不新增 API、上传、存储或下载，清单不选择租户/事件、不授权新读。
+
+取消、换文件/观察/目标/认证代次、关闭或卸载先撤回旧结果；认证同步通知也撤回详情页
+旧事件/回执，防同 tick 对象替换及原位 A→B→A。通知本身不读 API；原初始并行读取、
+独立错误重试、方法参数和次数保持。取消不能强停 Blob.arrayBuffer，不表示回滚。
+
+**只比较所选预期与当前事件/回执的观察字段；清单未签名，不证明外部业务操作、relay、签名或全链完整性。**
+不声称本地组件验证了 HTTP no-store、ledgered_at 日期真实性或当前 Hold/下载权限。
+格式、安全文件 IO、实际操作及独立固定2项 `make web-facts-e2e` 见
+[外证清单指南](../docs/FACT_EXPECTATION.md)。此公共入口与默认11/catalog2分别验收，
+真实身份配受控事实，不是实际 Aero 业务 relay 或共享部署升级。
+
 ## 管理操作自审计
 
 菜单及静态直接路由 `#admin-actions` 提供独立的只读自审计页面；治理目录保留原有
@@ -70,6 +131,17 @@ HTML / 链接。主体、访问 / ID 令牌、权限或租户变化会清空数�
 副作用。分区重试只重读该区块；续页失败或取消保留已显示事件，显式重试沿用同一 cursor，
 不重新读取摘要或回放。查询 / 深链目标、页面实例、会话或租户变更后，旧成功、旧失败及
 旧 `finally` 均被丢弃（包括无 tick 的 A→B→A），即使传输忽略 `AbortSignal`。
+
+聚合对象历史复用同一请求上下文：首屏等待和下一页等待均可显式取消。首屏取消是非错误
+状态，立即解除忙碌并允许显式重试；续页取消保留已显示事件的原服务端顺序、实时 `count`
+和原 `next_cursor`，重试沿用同一 cursor 且不重读首屏。每次读取都通过
+`useAuditApi({ signal })` 绑定新的 `AbortSignal`，并保持原
+`getAggregateTimeline(type, id, { pageSize: 200, cursor, tenantId })` 参数（首屏
+`cursor` 为空串）。编辑类型 / ID、props、路由新深链、租户 / 会话 A→B→A、原位权限或
+凭据变化及卸载都会先失效请求代次再尽力中止旧传输；认证通知本身只撤回、清空，不自动
+发起读取，只有原 onMount 合法深链或用户显式查询才读取。旧成功、旧失败和旧 `finally`
+不能替换新读取的结果、错误或忙碌状态，已取消的迟到 401 也不会注销当前身份。取消只
+停止本页等待，不证明服务端自审计停止或回滚；凭据和载荷仅留在页面内存。
 
 读请求通过 `useAuditApi({ signal })` 的可选上下文绑定独立 `AbortSignal`；`ApiClient`
 支持默认请求 signal，显式方法 / `RequestInit.signal` 优先，显式 `undefined` 回落到默认
@@ -295,3 +367,56 @@ AUDIT_RESTORE_FIXTURE_AUTHORIZED=true corepack pnpm --dir web exec playwright te
 无授权或缺服务应记为“未执行”；不启动平台/Docker，不以测试发现或组件测试代替真实
 旅程执行。该测试不录 trace、截图、视频或自动失败 DOM 快照；凭据、原因及预演载荷不进
 日志或持久存储。上述命令在受控执行窗口均应通过控制器指定的串行包装器运行。
+
+## 生产资产 evidence profile
+
+`test/browser/evidence/` 把原有 11 个私有浏览器验收 case 迁移为四个可复现的独立
+profile，不新增功能覆盖：`integrity.evidence.ts` 6 项、`localDigest.evidence.ts` 1 项、
+`operation.evidence.ts` 2 项、`aggregate.evidence.ts` 2 项。这些文件故意不匹配旧
+`*.e2e.ts` 默认发现规则，不修改或排除旧测试；旧浏览器、组件与隐私断言保持不变。
+
+独立配置 `playwright.config.ts` 固定 `workers=1`、`retries=0`、单测 60 秒、期望 15 秒、
+浏览器总时限 240 秒；`trace`、`video`、`screenshot` 硬关闭。`PLAYWRIGHT_NO_COPY_PROMPT=1`
+只表示禁止复制 page snapshot，不声称自动关闭所有错误上下文或替代脱敏。测试只通过
+`route.fulfill` 提供当前生产构建资产，不依赖旧的 `:5178` Vite listener 或代理；
+Native API 转发只允许只读 `GET /api/v1/*` 与精确 `POST /api/v1/integrity/verify`，其他
+方法在 forward 前拒绝；Auth discovery/JWKS 与 token 走独立白名单。受控
+operation/aggregate/job 响应只是测试夹具，不是真实业务事实；完整性验证允许必要的
+读取与自审计副作用，不是“零副作用”。
+
+`serveProductionBuild(page, scopes)` 通过既有公开 runtime-config hook 写入该类场景的
+实际最小 scopes：共同 `openid profile audit:policy:read
+audit:platform:cross_tenant`，integrity 仅加 `audit:integrity:verify`，digest 仅加
+`audit:export:create`，operation/aggregate 仅加 `audit:operation:read`。登录适配器从
+页面实际 OAuth 参数原样转发 `scope`、`redirect_uri`、`resource`、`state`、`nonce` 和
+PKCE challenge，不覆盖或补 grant；仍由真实 Snaplink password provider、服务端授权、
+code/PKCE/JWT/JWKS 校验完成身份流程，hosted load 后导航同一原 callback。
+
+资产服务逐路径拒绝越界、叶/路径 symlink、非普通文件和多链接文件，并按
+`web-production-manifest.json` 绑定 SHA-256 与实际读取字节数。敏感 I/O 继续使用已钉的
+`fixtureCall` scoped hook 提前脱敏；缺 hook 在发请求前失败，错误不携带密码、token 或
+callback 查询。`fixturePolicy.privacy.test.ts` 由现有 Vitest 默认规则发现，独立覆盖资产
+path/link/hash/size、API 方法预拒绝、scope 原样转发、缺失/错误配置、pinned hook 和
+固定 reporter 失败隐私。自有 reporter 只以 `0600` + `O_EXCL` 写
+`browser-result.json`：固定 `total=11` 及 `passed/failed/skipped` 统计和
+`passed/failed/timedout/interrupted` 状态，不序列化错误、标题、URL、token 或任意上下文，
+也不接受父层 line/HTML/trace reporter 覆盖。
+
+公开入口和授权/输出目录/密码注入由 `make web-evidence-e2e`（控制器侧模块）负责；
+直接运行本 profile 时，环境只使用授权入口设置的最小白名单，例如
+`AUDIT_CURRENT_WEB_DIST`、`AUDIT_EVIDENCE_OUTPUT_DIR`、
+`AUDIT_EVIDENCE_RESULT_FILE`、`AUDIT_WEB_URL`、`AUDIT_NATIVE_API_URL`、
+`SNAPLINK_IDP_URL`、`SNAPLINK_HOSTED_LOGIN_URL` 与单次 `AUDIT_WEB_PASSWORD`。不读取私有
+run 路径或私有 env，不把密码/token 放入 argv、日志或报告，不启动/清理未知服务。
+
+无需浏览器的定向检查：
+
+```sh
+corepack pnpm --dir web exec vitest run test/browser/evidence/fixturePolicy.privacy.test.ts
+corepack pnpm --dir web typecheck
+corepack pnpm --dir web exec playwright test --config=test/browser/evidence/playwright.config.ts --list
+```
+
+`--list` 只在合成非敏感配置下验证精确 11 项发现，不启动浏览器。实际四 profile 旅程
+必须通过已授权的公开入口和既有本机 IdP/Chrome/构建依赖执行；上面的定向命令或
+组件测试不能替代真实浏览器、真实授权或完整平台验收。

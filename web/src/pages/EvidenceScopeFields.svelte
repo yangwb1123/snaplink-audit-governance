@@ -1,6 +1,6 @@
 <script lang="ts">
   import { IrisDateRangePicker, IrisFormField, IrisInput } from '@iris-ui-kit/svelte'
-  import type { EvidenceScopeDraft } from './evidenceScope'
+  import { evidenceScopeValidationError, type EvidenceScopeDraft } from './evidenceScope'
 
   export interface DateRange {
     start: Date | null
@@ -30,6 +30,18 @@
     { key: 'outcome', label: '结果', placeholder: 'success / failed' },
   ]
 
+  const advancedFields: Array<{ key: keyof EvidenceScopeDraft; label: string }> = [
+    { key: 'targetId', label: 'Target ID' },
+    { key: 'causationId', label: 'Causation ID' },
+    { key: 'traceId', label: 'Trace ID' },
+    { key: 'aggregateType', label: 'Aggregate Type' },
+    { key: 'aggregateId', label: 'Aggregate ID' },
+    { key: 'streamId', label: 'Stream ID' },
+    { key: 'payloadField', label: 'Payload Field' },
+    { key: 'payloadDigest', label: 'Payload Digest' },
+  ]
+  const validationError = $derived(evidenceScopeValidationError(scope))
+
   function onDateRangeChange(value: { start: Date | null; end: Date | null }): void {
     onRangeChange(value)
   }
@@ -49,4 +61,19 @@
       />
     </IrisFormField>
   {/each}
+  <details>
+    <summary>高级范围条件</summary>
+    <p class="muted-copy">字段名与字段摘要须配对填写，不自动补全或计算摘要。</p>
+    {#each advancedFields as field (field.key)}
+      <IrisFormField label={field.label}>
+        <IrisInput
+          value={scope[field.key] ?? ''}
+          type={field.key === 'payloadDigest' ? 'password' : 'text'}
+          disabled={disabled}
+          oninput={(event) => onScopeChange(field.key, event.currentTarget.value)}
+        />
+      </IrisFormField>
+    {/each}
+  </details>
+  {#if validationError}<p role="alert">{validationError}</p>{/if}
 </div>

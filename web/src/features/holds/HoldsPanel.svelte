@@ -14,7 +14,7 @@
   import StatusBadge from '../../components/StatusBadge.svelte'
   import { formatDate } from '../../components/format'
   import EvidenceScopeFields, { type DateRange } from '../../pages/EvidenceScopeFields.svelte'
-  import { buildEvidenceScopeQuery, defaultEvidenceRange, emptyEvidenceScope, evidenceScopeSummary, type EvidenceScopeDraft } from '../../pages/evidenceScope'
+  import { buildEvidenceScopeQuery, defaultEvidenceRange, emptyEvidenceScope, evidenceScopeSummary, evidenceScopeValidationError, type EvidenceScopeDraft } from '../../pages/evidenceScope'
 
   let { tenantId, createOwner }: { tenantId?: string; createOwner: HoldCreateOwner } = $props()
   const reads = new RequestScope()
@@ -112,7 +112,7 @@
     // Handler guards also fence forced/stale DOM events and same-frame clicks.
     if (!currentScope() || !scopedTenant || busy || createOwner.forTenant(scopedTenant) || !name.trim() || !reason.trim()) return
     const query = buildEvidenceScopeQuery(range, scope)
-    if (!query) { writeError = new Error('请选择有效且非空的保留时间范围'); return }
+    if (!query) { writeError = new Error(evidenceScopeValidationError(scope) ?? '请选择有效且非空的保留时间范围'); return }
     const requested = { name: name.trim(), reason: reason.trim(), filter: query }
     const tenant = scopedTenant
     const owner = createOwner
