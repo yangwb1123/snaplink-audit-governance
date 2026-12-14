@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/snaplink/audit-governance/internal/domain"
+	"github.com/snaplink/audit-governance/internal/service"
 )
 
 func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
@@ -90,6 +91,10 @@ func (s *Server) downloadExport(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, http.StatusConflict, fmt.Errorf("%w: export is not completed", domain.ErrConflict))
 		return
 	}
+	if service.IsSegmentedExportObject(job.ObjectPath) {
+		s.downloadSegmentedExport(w, r, job, claims.Subject)
+		return
+	}
 	// The WORM object is read by the service, inside one store operation, so
 	// the archive port is never reached from the transport: the read is
 	// bounded by the store's own operation deadline and its failure is
@@ -120,11 +125,32 @@ func (s *Server) downloadExport(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, statusForError(err), err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+safeDownloadName(job.ID)+`.jsonl"`)
-	w.Header().Set("Content-Length", strconv.Itoa(len(decrypted)))
-	w.WriteHeader(http.StatusOK)
+	writeExportDownloadHeaders(w, job.ID, int64(len(decrypted)))
 	_, _ = w.Write(decrypted)
+}
+
+func (s *Server) downloadSegmentedExport(w http.ResponseWriter, r *http.Request, job domain.ExportJob, actor string) {
+	download, err := s.Service.PrepareSegmentedExportDownload(r.Context(), job.TenantID, actor, job.ID)
+	if err != nil {
+		s.writeError(w, r, statusForError(err), err)
+		return
+	}
+	defer download.Close()
+	writeExportDownloadHeaders(w, job.ID, download.Len())
+	if r.Method != http.MethodHead {
+		if err := download.WriteBody(r.Context(), w); err != nil && r.Context().Err() == nil {
+			s.Logger.Print("segmented export response interrupted")
+		}
+	}
+}
+
+func writeExportDownloadHeaders(w http.ResponseWriter, jobID string, length int64) {
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+safeDownloadName(jobID)+`.jsonl"`)
+	w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
+	// The standard Web proxy uses this to avoid spooling plaintext downloads.
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
 }
 
 func (s *Server) verifyIntegrity(w http.ResponseWriter, r *http.Request) {

@@ -152,6 +152,37 @@ describe('AuditApi', () => {
     expect(invalidate).toHaveBeenCalledOnce()
   })
 
+  it('opens an unread export body with the same signed request and explicit platform scope', async () => {
+    const response = new Response('{}\n', { headers: { 'Content-Length': '3', 'Content-Type': 'application/x-ndjson' } })
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response)
+    const api = new AuditApi({ baseUrl: '/audit-api', accessToken: 'token', platform: true, fetcher })
+    const signal = new AbortController().signal
+
+    expect(() => api.openExportDownload('job/a')).toThrow('tenant_id is required')
+    expect(fetcher).not.toHaveBeenCalled()
+    expect(await api.openExportDownload('job/a', 'tenant/a', signal)).toBe(response)
+    expect(response.bodyUsed).toBe(false)
+    const [url, init] = fetcher.mock.calls[0]!
+    expect(String(url)).toBe('/audit-api/api/v1/exports/job%2Fa/download?tenant_id=tenant%2Fa')
+    expect(init?.signal).toBe(signal)
+    expect(init?.credentials).toBe('omit')
+    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer token')
+  })
+
+  it('does not invalidate the session for a stream request already withdrawn', async () => {
+    const request = new AbortController()
+    const invalidate = vi.fn()
+    const fetcher = vi.fn<typeof fetch>(async () => {
+      request.abort()
+      return new Response(JSON.stringify({ error: { code: 'unauthorized' } }), { status: 401 })
+    })
+    const api = new AuditApi({ baseUrl: '/audit-api', accessToken: 'token', fetcher,
+      requestSignal: request.signal, onUnauthorized: invalidate })
+
+    await expect(api.openExportDownload('job-a')).rejects.toMatchObject({ status: 401, code: 'unauthorized' })
+    expect(invalidate).not.toHaveBeenCalled()
+  })
+
   it('encodes aggregate history cursors and tenant scope', async () => {
     const fetcher = vi.fn<typeof fetch>(
       async () =>

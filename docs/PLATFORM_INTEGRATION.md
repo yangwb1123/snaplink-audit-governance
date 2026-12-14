@@ -123,7 +123,7 @@ pnpm exec playwright test test/browser/platform.e2e.ts
 
 本入口不启动/重配平台 IdP，不注册客户端、创建用户、修改 grants 或切换身份。须预先有：
 
-- Linux `/proc`、系统 Python 3、Git、Go ≥1.26.10（本机工具链和完整离线 module cache）；
+- Linux `/proc`、系统 Python 3、Git、Go ≥1.26.12（本机工具链和完整离线 module cache）；
 - Node ≥20、按 `web/pnpm-lock.yaml` 预装的依赖，特别是 `@playwright/test` **1.60.0**、
   Vite/Svelte/Iris，以及已安装的 **Google Chrome**（Playwright `channel: chrome`）；
 - 已运行的本机 Snaplink，默认 `http://localhost:28080`；既有 public client

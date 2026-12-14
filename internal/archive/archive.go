@@ -245,15 +245,19 @@ func (s *S3Store) Put(ctx context.Context, key string, data []byte) error {
 	// 当 retainFor > 0（leg (i)）时每次写入都携带显式 COMPLIANCE 留存：即使
 	// 桶默认留存被移除/降级，写入窗口内的对象也受 COMPLIANCE 保护，
 	// StatusArchived 回执与写入时刻的保护状态无关（F1 漂移窗口关闭）。
+	if _, err := s.client.PutObject(ctx, s.bucket, key, bytes.NewReader(data), int64(len(data)), s.putObjectOptions()); err != nil {
+		return fmt.Errorf("s3 put %s: %w", key, err)
+	}
+	return s.verifyAfterWrite(ctx, key, data)
+}
+
+func (s *S3Store) putObjectOptions() minio.PutObjectOptions {
 	opts := minio.PutObjectOptions{ContentType: "application/json"}
 	if s.retainFor > 0 {
 		opts.Mode = minio.Compliance
 		opts.RetainUntilDate = time.Now().Add(s.retainFor)
 	}
-	if _, err := s.client.PutObject(ctx, s.bucket, key, bytes.NewReader(data), int64(len(data)), opts); err != nil {
-		return fmt.Errorf("s3 put %s: %w", key, err)
-	}
-	return s.verifyAfterWrite(ctx, key, data)
+	return opts
 }
 
 // readBack returns up to len(data)+1 bytes of the object at key. The bound

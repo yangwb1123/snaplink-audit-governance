@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -16,6 +17,62 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func TestFileStoreOpenPinsDescriptorAndReleasesArchiveLock(t *testing.T) {
+	ctx := context.Background()
+	store := &FileStore{Dir: t.TempDir()}
+	key := "exports/download.segmented.jsonl"
+	if err := store.Put(ctx, key, []byte("original")); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := store.Open(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if !store.mu.TryLock() {
+		t.Fatal("open stream holds archive lock")
+	}
+	store.mu.Unlock()
+	path := filepath.Join(store.Dir, key)
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path+".old", path); err != nil {
+		t.Fatal(err)
+	}
+	if redirected, err := store.Open(ctx, key); err == nil {
+		redirected.Close()
+		t.Fatal("archive stream accepted a symlink")
+	}
+	got, err := io.ReadAll(stream)
+	if err != nil || string(got) != "original" {
+		t.Fatalf("pinned archive stream = %q, %v", got, err)
+	}
+}
+
+func TestFileStoreOpenChecksCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store := &FileStore{Dir: t.TempDir()}
+	key := "download.segmented.jsonl"
+	if err := store.Put(ctx, key, []byte("original")); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := store.Open(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	cancel()
+	if received, err := store.Open(ctx, key); received != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled Open stream = %v, %v", received, err)
+	}
+	var data [8]byte
+	if n, err := stream.Read(data[:]); n != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled Read = %d, %v", n, err)
+	}
+}
 
 func TestFileStoreRejectsSymlinkedRootAndIntermediate(t *testing.T) {
 	key := "events/demo/object.json"

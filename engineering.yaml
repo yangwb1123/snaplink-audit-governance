@@ -49,5 +49,5 @@ build:
 # version in go.mod (enforced by the quality gate).
 proto:
   protoc: v3.21.12
-  protoc-gen-go: v1.36.11
+  protoc-gen-go: v1.36.12
   protoc-gen-go-grpc: v1.5.1

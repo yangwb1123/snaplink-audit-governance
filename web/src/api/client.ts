@@ -84,6 +84,11 @@ export class ApiClient {
   }
 
   async blob(path: string, signal?: AbortSignal | null): Promise<Blob> {
+    const response = await this.downloadResponse(path, signal)
+    return response.blob()
+  }
+
+  async downloadResponse(path: string, signal?: AbortSignal | null): Promise<Response> {
     const effectiveSignal = signal === null ? null : signal ?? this.options.requestSignal
     const response = await this.fetcher(joinUrl(this.options.baseUrl, path), {
       credentials: 'omit',
@@ -95,7 +100,7 @@ export class ApiClient {
           (this.options.requestSignal === undefined || effectiveSignal?.aborted !== true)) this.options.onUnauthorized?.()
       throw await this.toError(response)
     }
-    return response.blob()
+    return response
   }
 
   private async toError(response: Response): Promise<ApiError> {

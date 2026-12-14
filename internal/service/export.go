@@ -10,10 +10,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"sort"
 	"time"
 
+	"github.com/snaplink/audit-governance/internal/archive"
 	"github.com/snaplink/audit-governance/internal/domain"
 	"github.com/snaplink/audit-governance/internal/security"
 	"github.com/snaplink/audit-governance/internal/store"
@@ -85,6 +87,10 @@ func (s *Service) GetExport(ctx context.Context, tenantID, jobID string) (domain
 // is verified completed and before the sealed object is streamed; a failed
 // append aborts the download (fail-closed).
 func (s *Service) RecordExportDownload(ctx context.Context, tenantID, actor, jobID string) error {
+	return s.recordExportDownload(ctx, tenantID, actor, jobID, nil)
+}
+
+func (s *Service) recordExportDownload(ctx context.Context, tenantID, actor, jobID string, expected *domain.ExportJob) error {
 	if err := requireTenantScope(tenantID); err != nil {
 		return err
 	}
@@ -98,6 +104,9 @@ func (s *Service) RecordExportDownload(ctx context.Context, tenantID, actor, job
 		access, err := s.captureExportAccess(opCtx, tenantID, jobID)
 		if err != nil {
 			return err
+		}
+		if expected != nil && !reflect.DeepEqual(*expected, access.Job) {
+			return fmt.Errorf("%w: export changed during verification; refresh before retrying", domain.ErrConflict)
 		}
 		if access.Blocked {
 			if actor != "" {
@@ -148,23 +157,11 @@ func (s *Service) VerifyExportDownload(ctx context.Context, tenantID, jobID stri
 	if err := requireTenantScope(tenantID); err != nil {
 		return nil, err
 	}
-	var job domain.ExportJob
-	if err := s.Store.Read(ctx, func(data *store.Snapshot) error {
-		value, ok := data.Exports[jobID]
-		if !ok || value.TenantID != tenantID {
-			return domain.ErrNotFound
-		}
-		job = value
-		return nil
-	}); err != nil {
+	job, err := s.completedExport(ctx, tenantID, jobID)
+	if err != nil {
 		return nil, err
 	}
-	// Defense in depth: the transport already 409s non-completed jobs, but
-	// the choke point must not trust transport-supplied identity or status.
-	if job.Status != "completed" || job.ObjectPath == "" {
-		return nil, fmt.Errorf("%w: export is not completed", domain.ErrConflict)
-	}
-	plain, err := security.DecryptExport(sealed, s.Config.EncryptionKey, security.ExportBinding(job.TenantID, job.ID))
+	plain, err := s.decryptExportObject(ctx, job.TenantID, job.ID, job.ObjectPath, sealed)
 	if err != nil {
 		s.recordExportRejected(ctx, job.TenantID, job.ID)
 		return nil, err
@@ -370,6 +367,11 @@ func (s *Service) runExport(ctx context.Context, jobID string) {
 		return
 	}
 	ctx = exportClaimContext(ctx, job)
+	opener, canOpen := s.Config.Archive.(archive.StreamOpener)
+	if putter, ok := s.Config.Archive.(archive.StreamPutter); job.Plan.Version == 2 && canOpen && ok {
+		s.runSegmentedExport(ctx, job, opener, putter)
+		return
+	}
 	var bytesWritten []byte
 	if job.Plan.Version == 2 {
 		job, bytesWritten, ready = s.generateExportPages(ctx, job)
@@ -385,9 +387,6 @@ func (s *Service) runExport(ctx context.Context, jobID string) {
 			return
 		}
 	}
-	// 独立加密：导出文件整体以 AES-GCM 密封后写入归档（§14）。v2 密封把
-	// 租户/任务派生绑定（ExportBinding）作为 AEAD 关联数据，下载时同一
-	// 绑定才能解开 —— 跨任务/跨租户的 blob 交换在 GCM 认证处失败（F8）。
 	sealed, sealErr := security.EncryptBytesBound(bytesWritten, s.Config.EncryptionKey, security.ExportBinding(job.TenantID, job.ID))
 	if sealErr != nil {
 		s.finishExport(ctx, jobID, "failed", "", "", 0, sealErr.Error())

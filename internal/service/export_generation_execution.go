@@ -29,10 +29,25 @@ func (s *Service) generateExportPages(ctx context.Context, claim exportClaim) (e
 }
 
 func (s *Service) readExportGenerationPrefix(ctx context.Context, claim exportClaim) ([]byte, error) {
-	if len(claim.Plan.Chunks) == 0 {
-		return nil, nil
-	}
 	var plain []byte
+	_, err := s.visitExportGenerationPrefix(ctx, claim, func(opCtx context.Context, index int) error {
+		page, err := s.readCommittedExportPage(opCtx, claim.Plan, index)
+		if err != nil {
+			return err
+		}
+		plain = append(plain, page...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return plain, nil
+}
+
+func (s *Service) visitExportGenerationPrefix(ctx context.Context, claim exportClaim, visit func(context.Context, int) error) (string, error) {
+	if len(claim.Plan.Chunks) == 0 {
+		return "", nil
+	}
 	err := s.Store.WithOperation(ctx, func(opCtx context.Context) error {
 		if err := s.checkExportPlan(opCtx, claim); err != nil {
 			return err
@@ -49,25 +64,27 @@ func (s *Service) readExportGenerationPrefix(ctx context.Context, claim exportCl
 			return err
 		}
 		claim.HoldBinding = binding
-		for i, chunk := range claim.Plan.Chunks {
-			readCtx, cancel := s.archiveFallbackContext(opCtx)
-			sealed, err := s.Config.Archive.Get(readCtx, chunk.ObjectPath)
-			cancel()
-			if err != nil {
-				return err
-			}
-			page, err := s.authenticateExportChunk(claim.Plan, i, sealed)
-			if err != nil {
+		for i := range claim.Plan.Chunks {
+			if err := visit(opCtx, i); err != nil {
 				return err // never regenerate a missing or unauthentic committed page
 			}
-			plain = append(plain, page...)
 		}
 		return s.checkExportGenerationAccess(opCtx, claim)
 	})
 	if err != nil {
+		return "", err
+	}
+	return claim.HoldBinding, nil
+}
+
+func (s *Service) readCommittedExportPage(ctx context.Context, plan store.ExportPlan, index int) ([]byte, error) {
+	readCtx, cancel := s.archiveFallbackContext(ctx)
+	defer cancel()
+	sealed, err := s.Config.Archive.Get(readCtx, plan.Chunks[index].ObjectPath)
+	if err != nil {
 		return nil, err
 	}
-	return plain, nil
+	return s.authenticateExportChunk(plan, index, sealed)
 }
 
 // The current Hold evaluates the original query, including later committed
@@ -92,7 +109,12 @@ func (s *Service) exportGenerationAccess(ctx context.Context, claim exportClaim)
 }
 
 func (s *Service) generateExportPage(ctx context.Context, claim exportClaim) (exportClaim, []byte, error) {
-	var plain []byte
+	claim, plain, _, err := s.generateExportPageWithSeal(ctx, claim)
+	return claim, plain, err
+}
+
+func (s *Service) generateExportPageWithSeal(ctx context.Context, claim exportClaim) (exportClaim, []byte, []byte, error) {
+	var plain, sealed []byte
 	err := s.Store.WithOperation(ctx, func(opCtx context.Context) error {
 		if err := s.checkExportPlan(opCtx, claim); err != nil {
 			return err
@@ -117,7 +139,7 @@ func (s *Service) generateExportPage(ctx context.Context, claim exportClaim) (ex
 		index := len(claim.Plan.Chunks)
 		chunk := store.ExportPlanChunk{SealVersion: 2, First: first, Count: count, CreatedAt: s.Now().UTC(),
 			ObjectPath: fmt.Sprintf("export-chunks/%s/%04d-%s.bin", s.exportGenerationID(claim.Plan), index, domain.HashBytes([]byte(claim.Owner))[:32])}
-		sealed, err := security.EncryptBytesBound(plain, s.Config.EncryptionKey, s.exportChunkBinding(claim.Plan, index, chunk))
+		sealed, err = security.EncryptBytesBound(plain, s.Config.EncryptionKey, s.exportChunkBinding(claim.Plan, index, chunk))
 		if err != nil {
 			return err
 		}
@@ -141,9 +163,9 @@ func (s *Service) generateExportPage(ctx context.Context, claim exportClaim) (ex
 		return nil
 	})
 	if err != nil {
-		return claim, nil, err
+		return claim, nil, nil, err
 	}
-	return claim, plain, nil
+	return claim, plain, sealed, nil
 }
 
 func encodeExportEvents(ctx context.Context, events []domain.Event) ([]byte, error) {

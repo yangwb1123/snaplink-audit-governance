@@ -9,7 +9,7 @@ import { EXPORT_POLL_INTERVAL_MS } from '../../pages/governanceState'
 
 const { api } = vi.hoisted(() => ({ api: {
   getExport: vi.fn(), listExports: vi.fn(), downloadExport: vi.fn(), createExport: vi.fn(),
-  cancelExport: vi.fn(), retryExport: vi.fn(), listLegalHolds: vi.fn(),
+  cancelExport: vi.fn(), retryExport: vi.fn(), listLegalHolds: vi.fn(), openExportDownload: vi.fn(),
 } }))
 vi.mock('../../api/useAuditApi', () => ({ useAuditApi: () => api }))
 let component: ReturnType<typeof mount> | undefined
@@ -81,7 +81,48 @@ afterEach(async () => {
   if (component) await unmount(component)
   component = undefined; target.remove()
   authState.set({ status: 'anonymous', session: null, error: null })
-  vi.restoreAllMocks(); vi.useRealTimers()
+  vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers()
+})
+
+describe('native export save', () => {
+  it('withdraws the same evidence on a Hold and leaves the selected file intact', async () => {
+    const createWritable = vi.fn()
+    const picker = vi.fn(async () => {
+      expect(api.openExportDownload).not.toHaveBeenCalled()
+      return { createWritable }
+    })
+    vi.stubGlobal('showSaveFilePicker', picker)
+    api.openExportDownload.mockRejectedValueOnce(hold())
+
+    await render()
+    button('流式保存 JSONL').click()
+    await vi.waitFor(() => expect(detail().textContent).toContain('导出被法律保留阻断'))
+    expect(picker).toHaveBeenCalledOnce()
+    expect(api.openExportDownload.mock.lastCall?.slice(0, 2)).toEqual(['export-a', 'tenant-a'])
+    expect(api.openExportDownload.mock.lastCall?.[2]).toBeInstanceOf(AbortSignal)
+    expect(createWritable).not.toHaveBeenCalled()
+    expect(api.downloadExport).not.toHaveBeenCalled()
+    hiddenEvidence()
+    expect([...target.querySelectorAll('button')].some((node) => node.textContent?.includes('流式保存 JSONL'))).toBe(false)
+  })
+
+  it('discards a late picker selection after the signed session changes', async () => {
+    const createWritable = vi.fn()
+    const selection = deferred<{ createWritable: typeof createWritable }>()
+    const picker = vi.fn(() => selection.promise)
+    vi.stubGlobal('showSaveFilePicker', picker)
+
+    await render()
+    button('流式保存 JSONL').click()
+    expect(picker).toHaveBeenCalledOnce()
+    login('changed-token')
+    await settle()
+    selection.resolve({ createWritable })
+    await settle()
+    expect(api.openExportDownload).not.toHaveBeenCalled()
+    expect(createWritable).not.toHaveBeenCalled()
+    expect(api.downloadExport).not.toHaveBeenCalled()
+  })
 })
 
 describe('completed export download denied by a later Hold', () => {

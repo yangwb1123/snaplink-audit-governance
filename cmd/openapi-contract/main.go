@@ -12,7 +12,7 @@ import (
 
 const (
 	contractPath     = "api/openapi/openapi.yaml"
-	validatorVersion = "kin-openapi v0.148.0"
+	validatorVersion = "kin-openapi v0.149.0"
 )
 
 func main() {

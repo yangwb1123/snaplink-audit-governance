@@ -224,10 +224,15 @@ export class AuditApi {
   }
 
   downloadExport(jobId: string, tenantId?: string, signal?: AbortSignal): Promise<Blob> {
-    return this.client.blob(
-      `/api/v1/exports/${encodeURIComponent(jobId)}/download${queryString({ tenant_id: this.scopedTenant(tenantId) })}`,
-      signal,
-    )
+    return this.client.blob(this.exportDownloadPath(jobId, tenantId), signal)
+  }
+
+  openExportDownload(jobId: string, tenantId?: string, signal?: AbortSignal): Promise<Response> {
+    return this.client.downloadResponse(this.exportDownloadPath(jobId, tenantId), signal)
+  }
+
+  private exportDownloadPath(jobId: string, tenantId?: string): string {
+    return `/api/v1/exports/${encodeURIComponent(jobId)}/download${queryString({ tenant_id: this.scopedTenant(tenantId) })}`
   }
 
   previewRestore(request: RestoreRequest, tenantId?: string, signal?: AbortSignal): Promise<RestorePreview> {

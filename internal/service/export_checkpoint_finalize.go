@@ -6,36 +6,44 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/snaplink/audit-governance/internal/domain"
-	"github.com/snaplink/audit-governance/internal/security"
 	"github.com/snaplink/audit-governance/internal/store"
 )
+
+var errExportCheckpointEvidence = fmt.Errorf("%w: sealed export checkpoint evidence verification failed", domain.ErrConflict)
 
 // This resumes a real post-Put stage. It never reselects the output, reseals it
 // or calls Put. The normal executor can reuse its sealed bytes; a restarted
 // executor reads exactly the checkpoint's original object outside Store.mu.
 func (s *Service) finalizeExportCheckpoint(ctx context.Context, claim exportClaim, sealed []byte) {
+	s.finalizeAuthenticatedExportCheckpoint(ctx, claim, func(opCtx context.Context) ([]store.EventReference, error) {
+		return s.authenticateExportCheckpoint(opCtx, claim, sealed)
+	})
+}
+
+func (s *Service) finalizeStagedExportCheckpoint(ctx context.Context, claim exportClaim, sealed io.Reader) {
+	s.finalizeAuthenticatedExportCheckpoint(ctx, claim, func(opCtx context.Context) ([]store.EventReference, error) {
+		return s.verifySegmentedCheckpointReader(opCtx, claim, sealed)
+	})
+}
+
+func (s *Service) finalizeAuthenticatedExportCheckpoint(ctx context.Context, claim exportClaim, authenticate func(context.Context) ([]store.EventReference, error)) {
 	err := s.Store.WithOperation(ctx, func(opCtx context.Context) error {
 		if err := s.checkExportLease(opCtx); err != nil {
 			return err
 		}
-		if sealed == nil {
-			readCtx, cancel := s.archiveFallbackContext(opCtx)
-			defer cancel()
-			var err error
-			sealed, err = s.Config.Archive.Get(readCtx, claim.Checkpoint.ObjectPath)
-			if err != nil {
-				return err // unavailable is not proof that the original object is invalid
-			}
-		}
-		if err := opCtx.Err(); err != nil {
-			return err
-		}
-		references, err := s.authenticateExportCheckpoint(claim, sealed)
+		references, err := authenticate(opCtx)
 		if err != nil {
-			s.rejectExportCheckpoint(opCtx, claim)
-			return nil
+			if opCtx.Err() != nil {
+				return opCtx.Err()
+			}
+			if errors.Is(err, errExportCheckpointEvidence) {
+				s.rejectExportCheckpoint(opCtx, claim)
+				return nil
+			}
+			return err
 		}
 		if err := s.verifyQueryReferences(opCtx, claim.TenantID, references); err != nil {
 			if errors.Is(err, domain.ErrConflict) || errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrQuotaExceeded) {
@@ -72,22 +80,39 @@ func (s *Service) finalizeExportCheckpoint(ctx context.Context, claim exportClai
 	}
 }
 
-func (s *Service) authenticateExportCheckpoint(claim exportClaim, sealed []byte) ([]store.EventReference, error) {
-	invalid := fmt.Errorf("%w: sealed export checkpoint evidence verification failed", domain.ErrConflict)
+func (s *Service) authenticateExportCheckpoint(ctx context.Context, claim exportClaim, sealed []byte) ([]store.EventReference, error) {
 	cp := claim.Checkpoint
-	if !bytes.HasPrefix(sealed, []byte("export:v2:")) || domain.HashBytes(sealed) != cp.SealedDigest {
-		return nil, invalid
+	if cp.SealVersion == 3 {
+		return s.authenticateSegmentedExportCheckpoint(ctx, claim, sealed)
 	}
-	plain, err := security.DecryptExport(sealed, s.Config.EncryptionKey, security.ExportBinding(claim.TenantID, claim.ID))
+	if sealed == nil {
+		readCtx, cancel := s.archiveFallbackContext(ctx)
+		defer cancel()
+		var err error
+		sealed, err = s.Config.Archive.Get(readCtx, cp.ObjectPath)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !bytes.HasPrefix(sealed, []byte("export:v2:")) || domain.HashBytes(sealed) != cp.SealedDigest {
+		return nil, errExportCheckpointEvidence
+	}
+	plain, err := s.decryptExportObject(ctx, claim.TenantID, claim.ID, cp.ObjectPath, sealed)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil || domain.HashBytes(plain) != cp.Digest {
-		return nil, invalid
+		return nil, errExportCheckpointEvidence
 	}
 	if cp.EventCount == 0 && len(plain) == 0 {
 		return nil, nil
 	}
 	lines := bytes.Split(plain, []byte{'\n'})
 	if len(lines) != cp.EventCount+1 || len(lines[len(lines)-1]) != 0 {
-		return nil, invalid
+		return nil, errExportCheckpointEvidence
 	}
 	references := make([]store.EventReference, 0, cp.EventCount)
 	for _, line := range lines[:len(lines)-1] {
@@ -100,7 +125,7 @@ func (s *Service) authenticateExportCheckpoint(claim exportClaim, sealed []byte)
 			SchemaVersion int    `json:"schema_version"`
 		}
 		if json.Unmarshal(line, &identity) != nil || identity.TenantID != claim.TenantID || identity.SchemaID == "" || identity.SchemaVersion <= 0 {
-			return nil, invalid
+			return nil, errExportCheckpointEvidence
 		}
 		references = append(references, identity.EventReference)
 	}

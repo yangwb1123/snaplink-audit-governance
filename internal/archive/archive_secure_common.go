@@ -51,6 +51,17 @@ func archiveDisplayPath(dir, cleanKey string) string {
 	return filepath.Join(filepath.Clean(dir), filepath.FromSlash(cleanKey))
 }
 
+func checkedArchiveReadKey(dir, key string) (string, error) {
+	cleanKey, err := validateArchiveKey(dir, key)
+	if err != nil {
+		return "", err
+	}
+	if err := checkKeyLength(key); err != nil {
+		return "", err
+	}
+	return cleanKey, nil
+}
+
 func nonRegularArchiveError(path string) error {
 	return fmt.Errorf("archive path %s exists and is not a regular file", path)
 }

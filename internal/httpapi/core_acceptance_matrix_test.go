@@ -530,6 +530,12 @@ func TestHTTPCoreAcceptanceWithdrawalAndSelfAudit(t *testing.T) {
 	})
 	t.Run("closed real file trail fails necessary self audit", func(t *testing.T) {
 		before := f.capture(t, f.store)
+		const lockName = "state.json.lock"
+		lockPath := filepath.Join(f.stateDir, lockName)
+		originalLock, err := os.Lstat(lockPath)
+		if err != nil {
+			t.Fatal(err)
+		}
 		// Reuse the real closed-trail seam of ADR-0036, not a fake HTTP error.
 		if err := f.store.Close(); err != nil {
 			t.Fatal(err)
@@ -543,9 +549,23 @@ func TestHTTPCoreAcceptanceWithdrawalAndSelfAudit(t *testing.T) {
 				t.Error(err)
 			}
 		})
+		currentLock, err := os.Lstat(lockPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !originalLock.Mode().IsRegular() || !currentLock.Mode().IsRegular() || !os.SameFile(originalLock, currentLock) {
+			t.Fatal("reopening replaced the regular state lock file")
+		}
+		// Acquiring the flock refreshes its holder timestamp. Compare every
+		// other artifact across reopen, and all bytes across the failed request.
+		reopened := f.capture(t, successor)
+		before.files = coreAcceptanceWithout(before.files, lockName)
+		reopenedEvidence := reopened
+		reopenedEvidence.files = coreAcceptanceWithout(reopened.files, lockName)
+		coreAcceptanceSame(t, before, reopenedEvidence)
 		response := coreAcceptanceDo(t, f.server, http.MethodGet, "/api/v1/events/core-withdrawal/receipt", reader, nil)
 		coreAcceptanceError(t, response, 500, "internal_error", true)
-		coreAcceptanceSame(t, before, f.capture(t, successor))
+		coreAcceptanceSame(t, reopened, f.capture(t, successor))
 	})
 }
 

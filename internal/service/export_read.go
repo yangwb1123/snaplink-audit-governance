@@ -60,18 +60,8 @@ func (s *Service) ReadExportObject(ctx context.Context, tenantID, jobID string) 
 	}
 	var object []byte
 	err := s.Store.WithOperation(ctx, func(ctx context.Context) error {
-		var job domain.ExportJob
-		if err := s.Store.ReadControl(ctx, func(data *store.Snapshot) error {
-			value, ok := data.Exports[jobID]
-			if !ok || value.TenantID != tenantID {
-				return domain.ErrNotFound
-			}
-			if value.Status != "completed" || value.ObjectPath == "" {
-				return fmt.Errorf("%w: export is not completed", domain.ErrConflict)
-			}
-			job = value
-			return nil
-		}); err != nil {
+		job, err := s.completedExport(ctx, tenantID, jobID)
+		if err != nil {
 			return err
 		}
 		readCtx, cancel := s.archiveFallbackContext(ctx)
@@ -95,4 +85,20 @@ func (s *Service) ReadExportObject(ctx context.Context, tenantID, jobID string) 
 		return nil, err
 	}
 	return object, nil
+}
+
+func (s *Service) completedExport(ctx context.Context, tenantID, jobID string) (domain.ExportJob, error) {
+	var job domain.ExportJob
+	err := s.Store.ReadControl(ctx, func(data *store.Snapshot) error {
+		value, err := exportAccessJob(data, tenantID, jobID)
+		if err != nil {
+			return err
+		}
+		if value.Status != "completed" || value.ObjectPath == "" {
+			return fmt.Errorf("%w: export is not completed", domain.ErrConflict)
+		}
+		job = value
+		return nil
+	})
+	return job, err
 }

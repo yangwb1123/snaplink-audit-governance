@@ -4,6 +4,7 @@ package archive
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -229,18 +230,21 @@ func openRegularAt(parent *secureDir, name, display string) (*os.File, error) {
 	return file, nil
 }
 
-func verifyExistingAt(parent *secureDir, name, display string, data []byte) error {
+func verifyExistingAt(parent *secureDir, name, display string, compare func(io.Reader) error) error {
 	file, err := openRegularAt(parent, name, display)
 	if err != nil {
 		return fmt.Errorf("archive path %s already exists and cannot be verified: %w", display, err)
 	}
+	return verifyExistingFile(file, display, compare)
+}
+
+func verifyExistingFile(file *os.File, display string, compare func(io.Reader) error) error {
 	defer file.Close()
-	existing, err := io.ReadAll(file)
-	if err != nil {
+	if err := compare(file); err != nil {
+		if errors.Is(err, ErrObjectConflict) {
+			return fmt.Errorf("archive path %s: %w", display, err)
+		}
 		return fmt.Errorf("archive path %s already exists and cannot be verified: %w", display, err)
-	}
-	if string(existing) != string(data) {
-		return fmt.Errorf("archive path %s: %w", display, ErrObjectConflict)
 	}
 	return nil
 }
@@ -258,6 +262,42 @@ func unlinkPublishedIfSame(parent *secureDir, name string, file *os.File) {
 }
 
 func (f *FileStore) Put(_ context.Context, key string, data []byte) error {
+	return f.putArchiveFile(context.Background(), key, func(file *os.File) error {
+		return writeArchiveFile(file, data)
+	}, func(file io.Reader) error {
+		existing, err := io.ReadAll(file)
+		if err != nil {
+			return err
+		}
+		if string(existing) != string(data) {
+			return ErrObjectConflict
+		}
+		return nil
+	})
+}
+
+func (f *FileStore) PutStream(ctx context.Context, key string, src io.ReaderAt, size int64) error {
+	if err := checkArchiveUploadSource(ctx, src, size); err != nil {
+		return err
+	}
+	return f.putArchiveFile(ctx, key, func(file *os.File) error {
+		reader := archiveReadStream{ReadCloser: io.NopCloser(io.NewSectionReader(src, 0, size)), ctx: ctx}
+		written, err := io.Copy(file, reader)
+		if err != nil {
+			return fmt.Errorf("write archive upload: %w", err)
+		}
+		if written != size {
+			return fmt.Errorf("write archive upload: %w", io.ErrUnexpectedEOF)
+		}
+		return file.Sync()
+	}, func(file io.Reader) error {
+		return compareArchiveBody(ctx, file, src, size)
+	})
+}
+
+// Both write surfaces use the same pinned directory, unpublished inode,
+// no-replace link and directory synchronization sequence.
+func (f *FileStore) putArchiveFile(ctx context.Context, key string, write func(*os.File) error, compare func(io.Reader) error) error {
 	cleanKey, err := validateArchiveKey(f.Dir, key)
 	if err != nil {
 		return err
@@ -267,6 +307,9 @@ func (f *FileStore) Put(_ context.Context, key string, data []byte) error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	root, err := openArchiveRoot(f.Dir, true)
 	if err != nil {
 		return err
@@ -282,15 +325,7 @@ func (f *FileStore) Put(_ context.Context, key string, data []byte) error {
 	display := archiveDisplayPath(f.Dir, cleanKey)
 	name := filepath.Base(cleanKey)
 	if existing, openErr := openRegularAt(parent, name, display); openErr == nil {
-		defer existing.Close()
-		contents, readErr := io.ReadAll(existing)
-		if readErr != nil {
-			return fmt.Errorf("archive path %s already exists and cannot be verified: %w", display, readErr)
-		}
-		if string(contents) != string(data) {
-			return fmt.Errorf("archive path %s: %w", display, ErrObjectConflict)
-		}
-		return nil
+		return verifyExistingFile(existing, display, compare)
 	} else if openErr != unix.ENOENT {
 		return openErr
 	}
@@ -300,13 +335,16 @@ func (f *FileStore) Put(_ context.Context, key string, data []byte) error {
 	}
 	file := os.NewFile(uintptr(fd), display)
 	defer func() { _ = file.Close() }()
-	if err := writeArchiveFile(file, data); err != nil {
+	if err := write(file); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := unix.Linkat(int(file.Fd()), "", parent.fd, name, unix.AT_EMPTY_PATH); err != nil {
 		if err == unix.EEXIST {
 			_ = file.Close()
-			return verifyExistingAt(parent, name, display, data)
+			return verifyExistingAt(parent, name, display, compare)
 		}
 		return fmt.Errorf("publish archive object %s: %w", display, err)
 	}
@@ -348,15 +386,47 @@ func writeArchiveFile(file *os.File, data []byte) error {
 }
 
 func (f *FileStore) Get(_ context.Context, key string) ([]byte, error) {
-	cleanKey, err := validateArchiveKey(f.Dir, key)
+	cleanKey, err := checkedArchiveReadKey(f.Dir, key)
 	if err != nil {
-		return nil, err
-	}
-	if err := checkKeyLength(key); err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	file, err := f.openReadObject(cleanKey)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(file)
+}
+
+// Open captures the same securely resolved descriptor as Get. The archive
+// lock protects capture against in-progress publications by this instance.
+// It is released before the caller starts reading the pinned object.
+func (f *FileStore) Open(ctx context.Context, key string) (io.ReadCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cleanKey, err := checkedArchiveReadKey(f.Dir, key)
+	if err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	file, err := f.openReadObject(cleanKey)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	return archiveReadStream{ReadCloser: file, ctx: ctx}, nil
+}
+
+func (f *FileStore) openReadObject(cleanKey string) (*os.File, error) {
 	root, err := openArchiveRoot(f.Dir, false)
 	if err != nil {
 		return nil, err
@@ -367,12 +437,7 @@ func (f *FileStore) Get(_ context.Context, key string) ([]byte, error) {
 		return nil, err
 	}
 	display := archiveDisplayPath(f.Dir, cleanKey)
-	file, err := openRegularAt(parent, filepath.Base(cleanKey), display)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	return io.ReadAll(file)
+	return openRegularAt(parent, filepath.Base(cleanKey), display)
 }
 
 func (f *FileStore) Ready(_ context.Context) error {

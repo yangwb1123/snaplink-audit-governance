@@ -8,6 +8,7 @@
   import type { ExportJob, ExportSummary } from '../../api/types'
   import ExportActions from './ExportActions.svelte'
   import ExportDigestPanel from './ExportDigestPanel.svelte'
+  import { saveStreamExport, supportsStreamExport } from './streamExport'
   import { exportFailureLabel } from './exportWorkflow'
   import { ApiError } from '../../api/client'
   import ReadState from '../../components/ReadState.svelte'
@@ -24,11 +25,13 @@
   const scopedTenant = $derived(session?.platform ? tenantId : session?.tenantId)
   const scopeReady = $derived(Boolean($authState.status === 'authenticated' && session &&
     can(session, 'audit:export:create') && scopedTenant && (!tenantId || tenantId === scopedTenant)))
+  const streamSaveAvailable = supportsStreamExport()
   const reads = new RequestScope()
   const writes = new RequestScope()
   const downloads = new RequestScope()
   let lastTenant = untrack(() => tenantId)
   let lastSession = untrack(() => session)
+  let lastInitialId = untrack(() => initialId)
   let range = $state<DateRange>(defaultEvidenceRange(1))
   let scope = $state<EvidenceScopeDraft>({ ...emptyEvidenceScope })
   let jobId = $state('')
@@ -46,6 +49,13 @@
   let revision = $state(0)
   let visible = $state(!document.hidden)
 
+  // The picker may stay open across auth changes. Invalidate on the store
+  // notification even when the next render sees the original session again.
+  const unsubscribeDownloadAuth = authState.subscribe(() => {
+    downloads.invalidate()
+    downloading = false
+  })
+
   $effect(() => {
     const currentTenant = tenantId
     const currentSession = session
@@ -57,7 +67,7 @@
         range = defaultEvidenceRange(1)
         scope = { ...emptyEvidenceScope }
       }
-      lastTenant = currentTenant; lastSession = currentSession
+      lastTenant = currentTenant; lastSession = currentSession; lastInitialId = id
       jobId = id; job = null; denied = null; notFound = false; error = null; pollError = null
       attempts = 0; paused = false; busy = false; creating = false; downloading = false
       if (id) void lookup(id)
@@ -92,7 +102,7 @@
     document.addEventListener('visibilitychange', update)
     return () => document.removeEventListener('visibilitychange', update)
   })
-  onDestroy(() => { reads.dispose(); writes.dispose(); downloads.dispose() })
+  onDestroy(() => { unsubscribeDownloadAuth(); reads.dispose(); writes.dispose(); downloads.dispose() })
 
   // Check identity as well as epochs: even a transport ignoring AbortSignal
   // must not act on a response from another route, tenant or session.
@@ -180,23 +190,40 @@
     await lookup(id)
   }
 
-  async function download(): Promise<void> {
+  async function download(mode: 'blob' | 'stream' = 'blob'): Promise<void> {
     const current = job
-    if (!current || current.status !== 'completed' || downloading || !scopeReady) return
+    if (!current || current.status !== 'completed' || downloading || !scopeReady || current.tenant_id !== scopedTenant ||
+      lastTenant !== tenantId || lastSession !== session || lastInitialId !== initialId) return
     const ticket = scopedTicket(downloads)
+    const hash = window.location.hash
+    const isCurrent = () => ticket.current() && job?.id === current.id && job.tenant_id === current.tenant_id &&
+      job.status === 'completed' && (mode === 'blob' || window.location.hash === hash)
+    const filename = `${current.id}.jsonl`
     downloading = true
     error = null
     try {
+      if (mode === 'stream') {
+        // Native save pickers require the current click's activation. Only
+        // issue the download request after the user chooses a destination.
+        await saveStreamExport(filename, async () => {
+          if (!isCurrent()) throw new DOMException('导出范围已变更', 'AbortError')
+          const response = await useAuditApi({ signal: ticket.signal }).openExportDownload(current.id, ticket.tenantId, ticket.signal)
+          if (isCurrent()) return response
+          void response.body?.cancel().catch(() => undefined)
+          throw new DOMException('导出范围已变更', 'AbortError')
+        }, ticket.signal)
+        return
+      }
       const blob = await useAuditApi().downloadExport(current.id, ticket.tenantId, ticket.signal)
-      if (!ticket.current() || job?.id !== current.id || job.tenant_id !== current.tenant_id) return
+      if (!isCurrent()) return
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.href = url
-      link.download = `${current.id}.jsonl`
+      link.download = filename
       link.click()
       window.setTimeout(() => URL.revokeObjectURL(url), 1000)
     } catch (cause) {
-      if (!ticket.current() || job?.id !== current.id || job.tenant_id !== current.tenant_id) return
+      if (!isCurrent()) return
       if (cause instanceof ApiError && cause.status === 403 && cause.reason === 'legal_hold') {
         denied = { id: current.id, tenantId: current.tenant_id }
         reads.invalidate(); downloads.invalidate()
@@ -246,7 +273,12 @@
     {#if job.failure_code}<p class="muted-copy">{exportFailureLabel(job.failure_code)}</p>{/if}
     {#if job.error}<p class="error-copy">{job.error}</p>{/if}
     <ExportActions {job} {tenantId} onCommitted={afterAction} onRefresh={refreshAction} />
-    {#if job.status === 'completed'}<IrisButton variant="outline" disabled={downloading} onclick={() => void download()}>{downloading ? '准备下载…' : '下载 JSONL'}</IrisButton>{/if}
+    {#if job.status === 'completed'}
+      <IrisButton variant="outline" disabled={downloading} onclick={() => void download()}>{downloading ? '准备下载…' : '下载 JSONL'}</IrisButton>
+      {#if streamSaveAvailable}
+        <IrisButton variant="outline" disabled={downloading} onclick={() => void download('stream')}>流式保存 JSONL</IrisButton>
+      {/if}
+    {/if}
     {#if job.status === 'completed'}<ExportDigestPanel {job} tenantId={scopedTenant} {scopeReady} />{/if}
     {#if shouldPollExport(job.status) && attempts >= EXPORT_POLL_MAX_ATTEMPTS}<p>已达到自动查询上限。任务可能仍在执行，可手动刷新。</p><IrisButton variant="outline" onclick={() => void lookup()}>继续查询</IrisButton>{/if}
   {:else}<p class="muted-copy">从任务列表选择一项，或输入任务 ID。</p>{/if}
